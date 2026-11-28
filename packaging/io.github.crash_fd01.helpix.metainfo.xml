@@ -69,6 +69,15 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.20.2" date="2026-11-28">
+      <description>
+        <p>Projects (beta): you can type “create project tommaso and save it” or “new project Home” in the main chat
+          (integrated web chat and API engine). Helpix never creates anything on its own: it asks with the name taken
+          from the sentence, which you can fix, and offers Create and save the conversation, Create, Send to the AI
+          or Cancel. If a project with that name already exists, it offers to use it instead.</p>
+        <p>“Save to the project X” with a project that doesn't exist now opens the same window instead of a notice.</p>
+      </description>
+    </release>
     <release version="0.20.1" date="2026-11-27">
       <description>
         <p>Projects (beta), integrated web chat: saving the project a second time in the same chat could read the
