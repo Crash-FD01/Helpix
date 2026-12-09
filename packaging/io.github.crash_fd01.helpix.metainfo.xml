@@ -69,6 +69,19 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.20.3" date="2026-12-09">
+      <description>
+        <p>Projects (beta): the vault Graph is now the project tree. The goal, then the branches (Next steps and every
+          section with checkboxes), then the points: done ones with a green tick, open ones in yellow. Indented lines
+          are sub-branches. Branches expand and collapse with a click and Helpix remembers them for each project;
+          with “Open only” the done points are gathered in one row. Clicking a point opens its card, with a detailed
+          view, “Mark as done” and “Resume with the AI from here”.</p>
+        <p>New projects ask what kind of project it is (app, study, recipe, PC problem, writing or general): each
+          type adds its own sections and tells the AI how to help.</p>
+        <p>Vault: encrypting a vault in a folder that also holds other files no longer touches those files, and the
+          project text no longer stays in the agent folder after Helpix closes.</p>
+      </description>
+    </release>
     <release version="0.20.2" date="2026-11-28">
       <description>
         <p>Projects (beta): you can type “create project tommaso and save it” or “new project Home” in the main chat
