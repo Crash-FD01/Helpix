@@ -22,9 +22,9 @@ os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
 os.environ["HELPIX_NO_UPDATE_CHECK"] = "1"
 
 import PySide6.QtWebEngineWidgets  # noqa: F401,E402
-from PySide6.QtCore import QEventLoop, Qt, QTimer  # noqa: E402
+from PySide6.QtCore import QEventLoop, QPointF, Qt, QTimer  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QPushButton  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 from helpix import project as pj, vault_crypto as vc  # noqa: E402
@@ -259,7 +259,7 @@ def test_cifratura_dalle_finestre():
 
 
 def test_importa_dalle_finestre():
-    from PySide6.QtWidgets import QFileDialog, QPushButton, QTreeWidgetItemIterator
+    from PySide6.QtWidgets import QFileDialog, QTreeWidgetItemIterator
     from helpix import passwords
     # sorgenti: un'esportazione in chiaro e un vault cifrato
     a = Vault(os.path.join(_tmp, "vault-sorgente"))
@@ -535,21 +535,76 @@ def test_pannello_e_nuovo_progetto():
     assert panel.width() >= panel.minimumWidth()
     panel.select(p.notes()[0].rel)
     assert panel.backlinks.count() == 1 and panel.backlinks.item(0).text().startswith("note/")
-    # grafo: percorso del progetto, un clic apre la nota, da lì si torna a leggere o modificare
+    # grafo ad albero: rami dalle sezioni con caselle e dai prossimi passi, sotto-rami dal rientro
+    p.save_text(p.text().replace("## Stato", "## Migrazione\n- [ ] Posta\n  - [x] Record MX\n  - [ ] Caselle condivise\n"
+                                 "- [x] Utenti\n\n## Archivio\n- [x] Vecchio server spento\n\n## Stato", 1)
+                + "\n## Prossimi passi\n- Spegnere il vecchio relay\n")
+    resumed = []
+    panel.resume_from.connect(lambda slug, focus: resumed.append((slug, focus)))
     panel.btn_graph.setChecked(True)
     pump(50)
-    gv = panel.graph_page.view
+    gp = panel.graph_page
+    gv = gp.view
     assert panel.stack.currentIndex() == 2 and panel.title.text() == p.name
-    assert {n.rel for n in p.notes()} | {"start", p.rel("PROJECT.md")} <= set(gv.nodes)
-    assert "next" in {e.kind for e in gv.edges} and gv.nodes[p.notes()[0].rel].current
-    gv.highlight(p.notes()[1].rel)
-    assert gv.nodes[p.notes()[0].rel].hot is False and not gv.nodes[p.notes()[0].rel].dim   # vicino: acceso
-    gv.highlight(None)
-    second = p.notes()[1].rel
+    assert [b.title for b in gv.tree.branches] == ["Migrazione", "Archivio", "Prossimi passi"]
+    assert "<b>3</b>" in gp.legend.text() and "<b>2</b>" in gp.legend.text()   # 3 fatti, 2 aperti
+    # di partenza: «Archivio» (tutto fatto) chiuso; con «Solo aperti» i fatti si raccolgono in una riga
+    assert gv.is_open("Migrazione") and not gv.is_open("Archivio") and gv.only_open
+    kinds = [(r.kind, r.depth) for r in gv.rows]
+    assert kinds == [("sub", 0), ("item", 1), ("done", 1), ("done", 0), ("item", 0)], kinds
+    done_box = next(b for b in gv.scene().items() if getattr(b, "kind", "") == "done" and b.depth == 1)
     QTest.mouseClick(gv.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
-                     gv.mapFromScene(gv.nodes[second].pos()))
-    pump(50)
-    assert panel.stack.currentIndex() == 0 and panel.current[2] == second and panel.btn_read.isChecked()
+                     gv.mapFromScene(done_box.pos() + QPointF(60, 10)))
+    pump(20)
+    assert [(r.kind, r.depth) for r in gv.rows][:3] == [("sub", 0), ("item", 1), ("item", 1)]   # «Mostra»
+    gp.btn_all.click()
+    assert not gv.only_open and all(r.kind != "done" for r in gv.rows)
+    gp.btn_open.click()
+    # un clic sul ramo lo chiude; lo stato si ricorda per il progetto, senza nomi in chiaro nelle impostazioni
+    QTest.mouseClick(gv.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     gv.mapFromScene(gv.boxes["Migrazione"].pos() + QPointF(40, 20)))
+    pump(20)
+    assert not gv.is_open("Migrazione") and not any(r.item and r.item.text == "Posta" for r in gv.rows)
+    import json
+    saved_state = json.dumps(win.settings.get("graph_state"))
+    assert "Migrazione" not in saved_state and p.slug not in saved_state and '"closed"' in saved_state
+    gp.btn_expand.click()
+    assert gv.is_open("Migrazione") and gv.is_open("Archivio")
+    gp.btn_collapse.click()
+    assert not gv.is_open("Migrazione")
+    gp.btn_expand.click()
+    # clic su un punto: scheda semplice; «Segna come fatto» scrive la casella in PROJECT.md
+    path = "Migrazione/posta/caselle condivise"
+    QTest.mouseClick(gv.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     gv.mapFromScene(gv.boxes[path].pos() + QPointF(60, 12)))
+    pump(20)
+    assert gv.selected == path and gp.card.isVisibleTo(gp) and gp.card_title.text() == "Caselle condivise"
+    assert gp.card_crumb.text() == "Migrazione › Posta" and gp.card_done.text() == "Segna come fatto"
+    gp.card_done.click()
+    pump(20)
+    assert "  - [x] Caselle condivise" in p.text() and len(p.versions()) == 2   # una versione per modifica
+    assert gv.tree.find("Migrazione/posta")[1][-1].done   # tutto il sotto-ramo è fatto
+    assert gp.card_done.text() == "Segna come aperto"
+    gp.card_done.click()
+    assert "  - [ ] Caselle condivise" in p.text()
+    # una riga senza casella («Prossimi passi») la riceve
+    gv.select("Prossimi passi/spegnere il vecchio relay")
+    gp.card_done.click()
+    assert "- [x] Spegnere il vecchio relay" in p.text()
+    # vista dettagliata: le note che citano il punto, un clic apre la nota
+    gv.select("Migrazione/posta/record mx")
+    assert "DNS" in gp.card_note_title.text()
+    gp.card_detail.click()
+    assert gp.stack.currentIndex() == 1 and gp.det_title.text() == "Record MX" and "riga" in gp.det_line.text()
+    note_btn = next(w for w in gp.detail.widget().findChildren(QPushButton) if "DNS" in w.text())
+    gp.det_resume.click()
+    assert resumed and resumed[-1][0] == p.slug and "«Record MX»" in resumed[-1][1] and "Migrazione › Posta" in \
+        resumed[-1][1]
+    note_btn.click()
+    pump(20)
+    assert panel.stack.currentIndex() == 0 and panel.current[2] == p.notes()[0].rel
+    second = p.notes()[1].rel
+    panel.select(second)
     panel.btn_graph.setChecked(True)
     panel.btn_read.setChecked(True)
     assert panel.stack.currentIndex() == 0 and panel.current[2] == second and panel.title.text() == "Utenti"
@@ -559,9 +614,10 @@ def test_pannello_e_nuovo_progetto():
     panel.btn_read.setChecked(True)
     panel.select(p.rel("PROJECT.md"))
     panel.btn_edit.setChecked(True)
+    n_versions = len(p.versions())
     panel.editor.setPlainText(p.text() + "\n## Riferimenti\n- wiki interna\n")
     panel._save()
-    assert "wiki interna" in p.text() and len(p.versions()) == 1
+    assert "wiki interna" in p.text() and len(p.versions()) == n_versions + 1
     panel.search.setText("record mx")
     assert panel.tree.topLevelItemCount() == 1
     panel.search.setText("")

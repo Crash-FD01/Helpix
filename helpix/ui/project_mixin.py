@@ -282,7 +282,7 @@ class ProjectsMixin:
         self._set_project(None, announce=False)
         self.notify(tr("Nessun progetto aperto: le chat nuove partono senza contesto."))
 
-    def _open_project(self, slug: str, remind: bool = True):
+    def _open_project(self, slug: str, remind: bool = True, focus: str | None = None):
         vault = self._vault_open()
         if vault is None:
             return
@@ -295,9 +295,9 @@ class ProjectsMixin:
             QMessageBox.warning(self, tr("Progetto"), tr("Progetto non trovato."))
             return
         self._set_project(project, announce=False)
-        self._start_project_chat()
+        self._start_project_chat(focus)
 
-    def _start_project_chat(self):
+    def _start_project_chat(self, focus: str | None = None):
         """Task nuovo collegato al progetto, con il contesto: incollato (web), nel messaggio di sistema (API) o nei
         file delle istruzioni (agenti)."""
         p = self.project
@@ -311,7 +311,7 @@ class ProjectsMixin:
         self.session.project = p.slug
         self._project_saved_at = 0
         if self.engine == "web":
-            text = self._private(pj.context_text(p.name, p.text(), p.index_text()))
+            text = self._private(pj.context_text(p.name, p.text(), p.index_text(), focus=focus))
             if isinstance(text, tuple):
                 text = text[0]
             self.web.paste_package(text, [])
@@ -326,6 +326,8 @@ class ProjectsMixin:
             note = Message("note", tr("Progetto «{name}»: il contesto (~{n} token) va all'IA con ogni richiesta.").format(
                 name=p.name, n=n))
             self.chat.add_message(note)
+        if focus and self.engine != "web":   # API e agenti: il punto di partenza è pronto nella casella, da inviare
+            self.prompt.setPlainText(focus)
 
     def _project_system_text(self) -> str:
         """Aggiunta al messaggio di sistema del motore API (vuota senza progetto o con il vault bloccato)."""
@@ -722,9 +724,10 @@ class ProjectsMixin:
         panel = VaultPanel(vault, None, active=self.project.slug if self.project else None,
                            keep_versions=int(self.settings.get("project_versions", 20)),
                            assistant=self._source_label, frameless=self.frameless,
-                           rounded=getattr(self, "rounded", False))
+                           rounded=getattr(self, "rounded", False), settings=self.settings)
         panel._fit_to_screen(self)
         panel.resume.connect(lambda slug: self._open_project(slug))
+        panel.resume_from.connect(lambda slug, focus: self._open_project(slug, focus=focus))
         panel.paste.connect(self._paste_text_anywhere)
         panel.lock_requested.connect(self.lock_vault)
         panel.export_requested.connect(self.export_vault)

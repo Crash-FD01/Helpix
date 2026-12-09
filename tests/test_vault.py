@@ -864,58 +864,6 @@ def test_cestino_rinomina():
             assert not (v.root / ".cestino").exists()
 
 
-def test_grafo_del_progetto():
-    """Mappa delle decisioni: ogni decisione accanto alla sessione in cui è nata, le superate verso le nuove."""
-    v = Vault(new_root())
-    v.create_plain("Lavoro")
-    p = v.create_project("Grafo", pj.template("Grafo", "Provare il grafo", "") .replace(
-        "## Decisioni in vigore\n", "## Decisioni in vigore\n- 2026-09-30 Scritta a mano prima di tutto\n"))
-    g0 = p.graph()
-    assert [n.kind for n in g0.nodes] == ["start", "state", "decision"]
-    assert [(e.src, e.dst) for e in g0.edges if e.kind == "decided"] == [("start", "dec:scritta a mano prima di tutto")]
-
-    def save(date, title, body, ops):
-        up = pj.parse_update(f"HELPIX-PROJECT\nNOTA: {title}\n{body}\nMODIFICHE:\n" + "\n".join(ops))
-        r = pj.apply_update(p.text(), up, today=date)
-        p.save_text(r.text)
-        return p.add_note(title, pj.note_text(title, body, "Claude", r.superseded, r.warnings, date=date,
-                                              added=r.added), pj.note_summary(body), date=date)
-    a = save("2026-10-01", "Inizio", "Vedi [[schema.md]].", ["+ Decisioni in vigore: Docker", "+ Decisioni in vigore: Debian"])
-    b = save("2026-10-05", "Cambio", "Come in [[Inizio]].", ["~ Decisioni in vigore: Docker => Podman",
-                                                            "= Stato: in prova", "+ Prossimi passi: collaudo",
-                                                            "+ Decisioni in vigore: 2026-09-01 Retrodatata"])
-    c = save("2026-10-05", "Stesso giorno", "Riprende [[Inizio]].", [])
-    p.write_text(p.rel("file", "schema.md"), "# Schema\n")
-    # decisione aggiunta a mano in PROJECT.md: va alla sessione dello stesso giorno o alla precedente
-    p.save_text(p.text().replace("## Stato", "- 2026-10-07 Aggiunta a mano\n\n## Stato", 1))
-    g = p.graph(recent=2)
-    node = {n.rel: n for n in g.nodes}
-    assert [n.rel for n in g.nodes if n.kind in ("start", "note", "state")] == ["start", a, b, c, p.rel("PROJECT.md")]
-    assert node[a].files == ["schema.md"] and [node[r].in_context for r in (a, b, c)] == [False, True, True]
-    assert node[p.rel("PROJECT.md")].summary == "in prova"
-    docker, podman = node["dec:docker"], node["dec:podman"]
-    assert docker.status == "superseded" and docker.origin == a and docker.replaced_by == podman.rel
-    assert docker.until == "2026-10-05" and docker.date == "2026-10-01" and not docker.in_context
-    assert podman.status == "in_force" and podman.origin == b and podman.in_context and podman.open_rel == b
-    assert node["dec:debian"].origin == a
-    assert node["dec:retrodatata"].origin == b   # conta la nota che la elenca in «Decisioni prese», non la data
-    assert "## Decisioni prese\n- Retrodatata" in p.read_text(b)
-    assert node["dec:aggiunta a mano"].origin == c   # nessuna sessione il 7: l'ultima prima
-    assert node["dec:scritta a mano prima di tutto"].origin == "start"
-    assert [n.title for n in g.nodes if n.kind == "step"] == ["collaudo"]
-    kinds = {(e.src, e.dst): e.kind for e in g.edges}
-    assert kinds[(docker.rel, podman.rel)] == "replaced" and kinds[(c, a)] == "link"
-    assert (b, a) not in kinds   # sessioni vicine: la freccia del tempo basta, il link non si ripete
-    assert kinds[(p.rel("PROJECT.md"), "step:0")] == "step"
-    assert [e.kind for e in g.edges].count("next") == 4   # inizio → 3 sessioni → stato
-    assert g.neighbours(docker.rel) == {a, podman.rel}
-    # nota senza «Decisioni prese» (salvata prima di questa versione): conta la data della sessione
-    d = p.add_note("Vecchia", "# Vecchia\n\ntesto\n", "", date="2026-10-09")
-    p.save_text(p.text().replace("## Stato", "- 2026-10-09 Decisa nella nota vecchia\n\n## Stato", 1))
-    assert {n.rel: n for n in p.graph().nodes}["dec:decisa nella nota vecchia"].origin == d
-
-
-
 def test_tipi_di_progetto():
     """Il tipo aggiunge le sue sezioni tra Contesto e Decisioni, si scrive nelle proprietà in cima (come Obsidian),
     dà all'IA un'indicazione e resta anche quando l'IA riscrive PROJECT.md senza proprietà."""
@@ -966,6 +914,62 @@ def test_tipi_di_progetto():
     assert p.text().startswith("---\ntipo: ricetta\n---\n# Pane nero") and pj.project_type(p.text()).key == "ricetta"
     # import_request per il tipo
     assert "Sintomi, Tentativi, Soluzione" in pj.import_request("pc")
+
+
+
+def test_albero_del_progetto():
+    """Il Grafo: un ramo per «Prossimi passi» e per ogni sezione con caselle; i rientri sono sotto-rami; una riga si
+    spunta senza toccare il resto; l'IA segna come fatto con ~ e il rientro resta."""
+    text = pj.template("App", "Aiuto IA", kind="applicazione").replace(
+        "## Funzioni\n", "## Funzioni\n- [ ] Vault\n  - [x] Esporta\n  - [ ] Grafo ad albero\n    con le spunte\n"
+                         "- [x] Tipi\n- [x] Tipi\n").replace(
+        "## Prossimi passi\n", "## Prossimi passi\n- Prove sulle VM\n- [x] Unire la PR\n")
+    text = text.replace("## Contesto\n-", "## Contesto\n- [ ] non è un ramo: è il racconto")
+    tree = pj.project_tree(text)
+    assert tree.goal == "Aiuto IA"
+    assert [b.title for b in tree.branches] == ["Funzioni", "Prossimi passi"]   # «Bug» vuota: niente ramo
+    funz, nxt = tree.branches
+    vault, tipi, tipi2 = funz.items
+    assert [c.text for c in vault.children] == ["Esporta", "Grafo ad albero con le spunte"]
+    assert not vault.done and vault.counts() == (1, 2) and funz.counts() == (3, 4) and not funz.done
+    assert tipi.path != tipi2.path   # righe uguali: percorsi distinti
+    assert [(i.text, i.checked, i.has_box) for i in nxt.items] == [("Prove sulle VM", False, False),
+                                                                  ("Unire la PR", True, True)]
+    assert tree.counts() == (4, 6)
+    branch, chain = tree.find("Funzioni/vault/grafo ad albero con le spunte")
+    assert branch is funz and [c.text for c in chain] == ["Vault", "Grafo ad albero con le spunte"]
+    # spunta: la riga giusta, il rientro resta; una riga senza casella la riceve
+    line = chain[-1].line
+    done = pj.set_done(text, line)
+    assert done.split("\n")[line] == "  - [x] Grafo ad albero" and len(done) == len(text) + 0
+    tree2 = pj.project_tree(done)
+    assert tree2.branches[0].items[0].done and tree2.branches[0].counts() == (4, 4)
+    assert pj.set_done(done, line, False) == text
+    nl = nxt.items[0].line
+    assert pj.set_done(text, nl).split("\n")[nl] == "- [x] Prove sulle VM"
+    try:
+        pj.set_done(text, 0)
+        raise AssertionError("la riga del titolo non è un punto")
+    except ValueError:
+        pass
+    # l'IA chiude un punto con ~ : la casella cambia, il rientro resta
+    up = pj.Update(ops=[("~", "Funzioni", "[ ] Grafo ad albero => [x] Grafo ad albero"),
+                        ("+", "Funzioni", "[ ] Finestra rapida")])
+    res = pj.apply_update(text, up)
+    assert not res.warnings, res.warnings
+    assert "\n  - [x] Grafo ad albero\n" in res.text and "- [ ] Finestra rapida" in res.text
+    assert "Le cose da fare hanno la casella" in pj.update_request(text)
+    # «Riprendi con l'IA da qui»: il punto va nel contesto
+    focus = pj.focus_line("Grafo ad albero", "Funzioni › Vault")
+    assert focus in pj.context_text("App", text, "", focus=focus) and focus not in pj.context_text("App", text, "")
+    # le note che citano un punto (tutte le parole importanti)
+    v = Vault(Path(tempfile.mkdtemp()) / "vault-albero")
+    v.create_plain("Albero")
+    p = v.create_project("App", text)
+    p.add_note("Prima", "# Prima\n\nIniziato il grafo ad albero.\n", "grafo iniziato")
+    p.add_note("Seconda", "# Seconda\n\nAltro.\n", "altro")
+    assert [n.title for n in p.notes_mentioning("Grafo ad albero")] == ["Prima"]
+    assert p.notes_mentioning("Esporta") == []
 
 
 if __name__ == "__main__":
