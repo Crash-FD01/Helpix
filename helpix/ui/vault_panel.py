@@ -55,6 +55,10 @@ def markdown_html(text: str) -> str:
     para: list[str] = []
     lst: str | None = None
     code: list[str] | None = None
+    kind = pj.project_type(text)
+    text = pj.without_front_matter(text)   # proprietà in cima (formato di Obsidian): il tipo, scritto per esteso
+    if kind.key != pj.DEFAULT_TYPE:
+        out.append(f'<p class="quote">{html.escape(tr("Tipo di progetto: {name}").format(name=tr(kind.name)))}</p>')
 
     def flush():
         nonlocal lst

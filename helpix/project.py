@@ -47,6 +47,127 @@ SECTIONS = [
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}\b")
 
 
+# ------------------------------------------------------------------ tipi di progetto
+@dataclass(frozen=True)
+class ProjectType:
+    """Un tipo di progetto: sezioni in più in PROJECT.md (tra Contesto e Decisioni) e un'indicazione per l'IA.
+
+    Le sezioni del tipo si aggiungono a quelle di sempre, che restano (servono al Grafo e agli aggiornamenti).
+    I testi sono in italiano: si traducono con tr() quando si usano."""
+    key: str
+    name: str
+    description: str
+    sections: tuple[str, ...] = ()
+    hint: str = ""
+    goal_example: str = ""
+
+
+PROJECT_TYPES = (
+    ProjectType("generico", "Generico", "Le sezioni di sempre: obiettivo, contesto, decisioni, stato, prossimi passi."),
+    ProjectType("applicazione", "Applicazione / programma",
+                "Un programma, un sito, uno script: funzioni, bug e versioni.",
+                ("Funzioni", "Bug e problemi aperti", "Versioni e rilasci"),
+                "È un progetto software: scrivi nomi di file, comandi e versioni precisi; tieni separati le funzioni, "
+                "i bug ancora aperti e le versioni rilasciate.",
+                "es. «App per le spese di casa in Python»"),
+    ProjectType("tutor", "Studio / tutor", "Imparare una materia o prepararsi a un esame, un passo alla volta.",
+                ("Argomenti", "Esercizi", "Dubbi"),
+                "Fai da tutor: spiega un passo alla volta con esempi, verifica che ho capito con una domanda o un "
+                "esercizio, non dare subito la soluzione. Tieni traccia degli argomenti fatti e dei dubbi rimasti.",
+                "es. «Superare l'esame di statistica»"),
+    ProjectType("ricetta", "Ricetta / cucina", "Una ricetta da mettere a punto, prova dopo prova.",
+                ("Ingredienti", "Procedimento", "Prove e varianti"),
+                "È una ricetta: tieni dosi precise, i passi del procedimento in ordine e cosa è cambiato a ogni prova "
+                "con il risultato.",
+                "es. «Pane con lievito madre per 4 persone»"),
+    ProjectType("pc", "Problema del PC", "Un guasto o una configurazione da sistemare sul computer.",
+                ("Sintomi", "Tentativi", "Soluzione"),
+                "È un problema del PC: annota i sintomi, i messaggi di errore esatti e ogni comando provato con il "
+                "risultato; non riproporre tentativi già falliti; prima di comandi che cambiano il sistema spiega "
+                "cosa fanno.",
+                "es. «Il Wi-Fi si stacca dopo la sospensione»"),
+    ProjectType("scrittura", "Scrittura", "Un libro, una tesi, un articolo: struttura, stile e revisioni.",
+                ("Struttura", "Personaggi e temi", "Revisioni"),
+                "È un testo da scrivere: rispetta lo stile e le scelte già fatte, segui la struttura e segna cosa è "
+                "stato rivisto.",
+                "es. «Tesi di laurea sul turismo lento»"),
+)
+DEFAULT_TYPE = "generico"
+_TYPE_KEYS = ("tipo", "type")       # proprietà in cima a PROJECT.md (formato delle proprietà di Obsidian)
+
+
+def project_types() -> tuple[ProjectType, ...]:
+    return PROJECT_TYPES
+
+
+def get_type(key: str | None) -> ProjectType:
+    k = _norm(key or "")
+    for t in PROJECT_TYPES:
+        if k in (t.key, _norm(t.name), _norm(tr(t.name))):
+            return t
+    return PROJECT_TYPES[0]
+
+
+def _front_matter(lines: list[str]) -> tuple[int, int] | None:
+    """(inizio, fine) delle proprietà «---» … «---» in cima al file, se ci sono; fine è la riga del secondo «---»."""
+    i = 0
+    while i < len(lines) and not lines[i].strip():
+        i += 1
+    if i >= len(lines) or lines[i].strip() != "---":
+        return None
+    for j in range(i + 1, min(len(lines), i + 40)):
+        if lines[j].strip() == "---":
+            return i, j
+    return None
+
+
+def front_matter_end(lines: list[str]) -> int:
+    """Indice della prima riga dopo le proprietà in cima (0 se non ci sono)."""
+    fm = _front_matter(lines)
+    return fm[1] + 1 if fm else 0
+
+
+def project_type(text: str) -> ProjectType:
+    """Il tipo scritto nelle proprietà in cima a PROJECT.md («tipo: ricetta»); senza, Generico."""
+    lines = (text or "").splitlines()
+    fm = _front_matter(lines)
+    if fm:
+        for line in lines[fm[0] + 1:fm[1]]:
+            k, _, v = line.partition(":")
+            if _norm(k) in _TYPE_KEYS:
+                return get_type(v.strip().strip("\"'"))
+    return PROJECT_TYPES[0]
+
+
+def without_front_matter(text: str) -> str:
+    lines = (text or "").splitlines()
+    fm = _front_matter(lines)
+    if not fm:
+        return text
+    rest = lines[fm[1] + 1:]
+    while rest and not rest[0].strip():
+        rest.pop(0)
+    return "\n".join(rest) + ("\n" if (text or "").endswith("\n") else "")
+
+
+def with_type(text: str, key: str) -> str:
+    """PROJECT.md con «tipo: key» nelle proprietà in cima (le altre proprietà restano). Generico: niente proprietà
+    nuove, così i progetti di sempre restano uguali."""
+    lines = (text or "").splitlines()
+    fm = _front_matter(lines)
+    t = get_type(key)
+    if fm:
+        props = [ln for ln in lines[fm[0] + 1:fm[1]] if _norm(ln.partition(":")[0]) not in _TYPE_KEYS]
+        rest = lines[fm[1] + 1:]
+    else:
+        props, rest = [], lines
+    if t.key != DEFAULT_TYPE:
+        props = [f"tipo: {t.key}"] + props
+    head = ["---", *props, "---"] if props else []
+    out = head + rest
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
 def _norm(text: str) -> str:
     text = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode("ascii").lower()
     return re.sub(r"\s+", " ", text).strip()
@@ -132,22 +253,68 @@ def strip_private(text: str) -> str:
     return render(doc)
 
 
-def template(name: str, goal: str = "", context: str = "") -> str:
+def type_sections(kind: str | None) -> list[str]:
+    """Titoli (tradotti) delle sezioni in più del tipo."""
+    return [tr(s) for s in get_type(kind).sections]
+
+
+def _all_headings(kind: str | None) -> list[str]:
+    """Le sezioni di PROJECT.md di un tipo, nell'ordine del modello, senza «Solo per me»."""
+    out = [section_title("goal"), section_title("context"), *type_sections(kind)]
+    return out + [section_title(k) for k in ("decisions", "status", "next", "refs")]
+
+
+def template(name: str, goal: str = "", context: str = "", kind: str | None = None) -> str:
     def title(key):
         return section_title(key)
     lines = [f"# {name.strip()}", "", f"## {title('goal')}", goal.strip() or "-", "",
-             f"## {title('context')}", context.strip() or "-", "", f"## {title('decisions')}", "",
-             f"## {title('status')}", tr("Appena creato."), "", f"## {title('next')}", "",
-             f"## {title('refs')}", "", f"## {title('private')}", ""]
-    return "\n".join(lines)
+             f"## {title('context')}", context.strip() or "-", ""]
+    for sec in type_sections(kind):
+        lines += [f"## {sec}", ""]
+    lines += [f"## {title('decisions')}", "",
+              f"## {title('status')}", tr("Appena creato."), "", f"## {title('next')}", "",
+              f"## {title('refs')}", "", f"## {title('private')}", ""]
+    text = "\n".join(lines)
+    return with_type(text, kind) if get_type(kind).key != DEFAULT_TYPE else text
 
 
-def import_request() -> str:
+def add_type_sections(text: str, kind: str | None) -> str:
+    """Un riepilogo incollato (o un progetto a cui si cambia tipo): mette il tipo nelle proprietà e aggiunge le
+    sezioni del tipo che mancano, prima di «Decisioni in vigore». Le sezioni che ci sono già non si toccano."""
+    if get_type(kind).key != DEFAULT_TYPE or project_type(text).key != DEFAULT_TYPE:
+        text = with_type(text, kind)
+    doc = parse(text)
+    anchor = doc.find("decisions") or doc.find("status")
+    for sec in type_sections(kind):
+        if doc.find(None, sec) is None:
+            new = [sec, []]
+            if anchor is not None:
+                doc.sections.insert(doc.sections.index(anchor), new)
+            else:
+                doc.add_section(sec)
+    return render(doc)
+
+
+def import_request(kind: str | None = None) -> str:
     """Richiesta da copiare in un'altra IA (o in un Project di Claude) per avere il contesto già nel formato."""
-    heads = ", ".join(section_title(k) for k, *_ in SECTIONS if k != "private")
+    heads = ", ".join(_all_headings(kind))
     return tr("Riassumi questo progetto per Helpix in un file Markdown breve (massimo circa 800 parole), con «# nome del "
               "progetto» in cima e queste sezioni «## »: {heads}. Nelle decisioni scrivi solo quelle ancora valide, "
               "una per riga con la data (AAAA-MM-GG). Niente dettagli superati.").format(heads=heads)
+
+
+def _headings_of(project_text: str) -> list[str]:
+    """Le sezioni che ha davvero PROJECT.md (meno «Solo per me»); per un file senza sezioni, quelle del modello."""
+    heads = [s[0] for s in parse(project_text).sections if section_key(s[0]) != "private"]
+    return heads or _all_headings(project_type(project_text).key)
+
+
+def type_line(project_text: str) -> str:
+    """La riga sul tipo di progetto per l'IA («Tipo di progetto: Ricetta / cucina. …»); vuota per Generico."""
+    t = project_type(project_text)
+    if t.key == DEFAULT_TYPE:
+        return ""
+    return tr("Tipo di progetto: {name}. {hint}").format(name=tr(t.name), hint=tr(t.hint))
 
 
 # ------------------------------------------------------------------ contesto per l'IA
@@ -159,11 +326,14 @@ def recent_index_lines(index_text: str, n: int = RECENT_NOTES) -> list[str]:
 def context_text(name: str, project_text: str, index_text: str, *, for_chat: bool = True,
                  agent_cmds: tuple[str, str] | None = None) -> str:
     """Testo da dare all'IA all'apertura del progetto (mai la sezione «Solo per me»)."""
-    body = strip_private(project_text).strip()
+    body = without_front_matter(strip_private(project_text)).strip()
     recent = recent_index_lines(index_text)
     parts = [tr("Sto lavorando al progetto «{name}» con Helpix. Qui sotto c'è lo stato attuale del progetto "
-                "(PROJECT.md): riparti da qui, senza rifare quello che è già deciso o fatto.").format(name=name),
-             "", body, "", "## " + tr("Ultime note")]
+                "(PROJECT.md): riparti da qui, senza rifare quello che è già deciso o fatto.").format(name=name)]
+    kind = type_line(project_text)
+    if kind:
+        parts.append(kind)
+    parts += ["", body, "", "## " + tr("Ultime note")]
     parts += recent or [tr("(nessuna nota ancora)")]
     parts.append("")
     if agent_cmds:
@@ -179,8 +349,8 @@ def context_text(name: str, project_text: str, index_text: str, *, for_chat: boo
     return "\n".join(parts).strip() + "\n"
 
 
-def _format_rules(today: str) -> str:
-    heads = ", ".join(section_title(k) for k, *_ in SECTIONS if k != "private")
+def _format_rules(today: str, project_text: str = "") -> str:
+    heads = ", ".join(_headings_of(project_text))
     return tr("""- una riga «NOTA: » con un titolo breve per questa sessione;
 - da 2 a 8 righe su cosa abbiamo fatto, risultati, problemi aperti;
 - una riga «MODIFICHE:» e, sotto, solo le modifiche a PROJECT.md, una per riga:
@@ -200,7 +370,7 @@ def update_request(project_text: str, *, today: str | None = None, for_agent: bo
     Niente blocchi di codice nella richiesta: Helpix cerca nella pagina il blocco che inizia con il marcatore e
     la richiesta stessa non deve sembrare una risposta."""
     today = today or time.strftime("%Y-%m-%d")
-    rules = _format_rules(today)
+    rules = _format_rules(today, project_text)
     if for_agent:
         return tr("Aggiorniamo il file del progetto per Helpix. PROJECT.md attuale è nelle tue istruzioni. Scrivi il "
                   "file {file} (sovrascrivilo), senza blocchi di codice: la prima riga dev'essere {marker}, poi:\n"
@@ -387,10 +557,15 @@ def apply_update(project_text: str, update: Update, today: str | None = None) ->
 
 
 def _apply_full(old_text: str, new_text: str) -> Result:
+    kind = project_type(old_text).key
+    if kind != DEFAULT_TYPE and project_type(new_text).key == DEFAULT_TYPE:
+        new_text = with_type(new_text, kind)   # l'IA ha tolto le proprietà in cima: il tipo resta
     new = parse(new_text)
     new.sections = [s for s in new.sections if section_key(s[0]) != "private"]
     if not any(ln.startswith("# ") for ln in new.preamble):
-        new.preamble = [f"# {title_of(old_text) or 'Progetto'}", ""] + new.preamble
+        fm = _front_matter(new.preamble)
+        at = fm[1] + 1 if fm else 0     # il titolo va dopo le proprietà, che devono restare in cima
+        new.preamble[at:at] = ([""] if fm else []) + [f"# {title_of(old_text) or 'Progetto'}", ""]
     private = parse(old_text).find("private")
     new.sections.append(private if private else [section_title("private"), []])
     text = render(new)

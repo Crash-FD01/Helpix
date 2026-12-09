@@ -31,7 +31,7 @@ from helpix import project as pj, vault_crypto as vc  # noqa: E402
 from helpix.config import SecretStore, Settings  # noqa: E402
 from helpix.i18n import set_language  # noqa: E402
 from helpix.session import Message  # noqa: E402
-from helpix.ui import vault_dialogs  # noqa: E402
+from helpix.ui import vault_dialogs, vault_panel as vault_panel_mod  # noqa: E402
 from helpix.ui.main_window import MainWindow  # noqa: E402
 from helpix.vault import Vault  # noqa: E402
 
@@ -508,6 +508,20 @@ def test_pannello_e_nuovo_progetto():
     d.context.setPlainText("# Migrazione posta\n\n## Obiettivo\nPassare a M365\n\n## Stato\nDNS pronti\n")
     text = d.project_text()
     assert text.startswith("# Migrazione posta") and "## Solo per me" in text and d.project_name() == "Migrazione posta"
+    assert d.project_kind() == "generico" and not text.startswith("---")
+    # tipo di progetto: sezioni in più nel modello e nel riepilogo incollato, esempio nell'obiettivo
+    d2 = vault_dialogs.NewProjectDialog(win)
+    d2.name.setText("Esame di statistica")
+    d2.type_picker.set_kind("tutor")
+    assert d2.project_kind() == "tutor" and "Argomenti" in d2.type_picker.desc.text()
+    assert "statistica" in d2.goal.placeholderText()
+    t2 = d2.project_text()
+    assert t2.startswith("---\ntipo: tutor\n---") and "## Esercizi" in t2
+    d2.context.setPlainText("# Esame\n\n## Obiettivo\nPassare\n\n## Stato\nCapitolo 2\n")
+    assert "## Dubbi" in d2.project_text() and pj.project_type(d2.project_text()).key == "tutor"
+    html_ = vault_panel_mod.markdown_html(t2)
+    assert "Tipo di progetto: Studio / tutor" in html_ and "tipo: tutor" not in html_
+    d2.close()
     p = vault.create_project(d.project_name(), text)
     p.add_note("DNS", "# DNS\n\nRecord MX cambiati. Vedi [[file/dns]].\n", "MX cambiati.")
     p.add_note("Utenti", "# Utenti\n\nCome deciso in [[" + p.notes()[0].stem + "|DNS]].\n", "Utenti creati.")
@@ -849,6 +863,8 @@ def test_crea_progetto_scritto_in_chat():
 
     def ask(name, save, missing, existing):
         asked.append((name, save, missing, existing))
+        if answer.get("kind"):   # la finestra vera dà anche il tipo scelto
+            return answer["choice"], answer["name"] or name, answer["kind"]
         return answer["choice"], answer["name"] or name
     win._ask_new_project = ask
     try:
@@ -866,6 +882,13 @@ def test_crea_progetto_scritto_in_chat():
         win.send_message()
         assert asked[-1][:2] == ("Casa", False)
         assert win.project.name == "Casa in montagna" and len(saved) == 1
+        assert pj.project_type(win.project.text()).key == "generico"
+        # con il tipo scelto nella finestra: sezioni del tipo
+        answer.update(choice="create", name="Pane", kind="ricetta")
+        win.prompt.setPlainText("crea progetto pane")
+        win.send_message()
+        assert pj.project_type(win.project.text()).key == "ricetta" and "## Ingredienti" in win.project.text()
+        answer.pop("kind")
         # esiste già con quel nome: «Salva in "Tommaso"», nessun doppione
         answer.update(choice="open", name=None)
         win.prompt.setPlainText("crea il progetto Tommaso e salva")
@@ -904,8 +927,12 @@ def test_finestra_crea_progetto():
     dlg.name.setText("Tommaso   bis")
     dlg.save.click()
     assert dlg.choice == "save" and dlg.project_name() == "Tommaso bis"
+    assert dlg.type_picker.isVisibleTo(dlg) and dlg.project_kind() == "generico"
+    dlg.type_picker.set_kind("pc")
+    assert dlg.project_kind() == "pc"
     dlg = ChatProjectDialog("tommaso", False, existing="Tommaso")
     assert "esiste già" in dlg.hint.text() and dlg.create.text() == "Apri «Tommaso»"
+    assert not dlg.type_picker.isVisibleTo(dlg)   # esiste già: il tipo è il suo
     dlg.create.click()
     assert dlg.choice == "open"
     dlg = ChatProjectDialog("Nuovo", True, can_save=False)   # motore API senza messaggi: niente da salvare

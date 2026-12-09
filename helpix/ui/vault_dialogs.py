@@ -65,6 +65,47 @@ def _title(text: str) -> QLabel:
     return t
 
 
+class TypePicker(QWidget):
+    """«Che tipo di progetto è?»: tendina dei tipi e, sotto, cosa aggiunge il tipo scelto."""
+    changed = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(4)
+        row = QHBoxLayout()
+        lab = QLabel(tr("Che tipo di progetto è?"))
+        row.addWidget(lab)
+        self.combo = QComboBox()
+        self.combo.setAccessibleName(tr("Tipo di progetto"))
+        for t in pj.project_types():
+            self.combo.addItem(tr(t.name), t.key)
+        lab.setBuddy(self.combo)
+        row.addWidget(self.combo, 1)
+        v.addLayout(row)
+        self.desc = _wrap("")
+        v.addWidget(self.desc)
+        self.combo.currentIndexChanged.connect(self._update)
+        self._update()
+
+    def _update(self):
+        t = pj.get_type(self.kind())
+        text = tr(t.description)
+        if t.sections:
+            text += " " + tr("Sezioni in più: {names}.").format(names=", ".join(tr(s) for s in t.sections))
+        self.desc.setText(text)
+        self.changed.emit(t.key)
+
+    def kind(self) -> str:
+        return self.combo.currentData() or pj.DEFAULT_TYPE
+
+    def set_kind(self, key: str):
+        i = self.combo.findData(pj.get_type(key).key)
+        if i >= 0:
+            self.combo.setCurrentIndex(i)
+
+
 def run_busy(parent, fn, *args, **kwargs):
     """Esegue `fn` in un thread (scrypt richiede qualche istante) senza bloccare la finestra; rilancia gli errori."""
     loop, box = QEventLoop(), {}
@@ -275,6 +316,8 @@ class NewProjectDialog(QDialog):
         v.addWidget(_title(tr("Nuovo progetto")))
         v.addWidget(_wrap(tr("Un progetto è un lavoro che continua: Helpix tiene un file breve con lo stato attuale e "
                              "lo dà all'IA a ogni chat nuova, con qualsiasi IA.")))
+        self.type_picker = TypePicker()
+        v.addWidget(self.type_picker)
         self.name = QLineEdit()
         self.name.setPlaceholderText(tr("Nome (es. «Cliente Rossi — firewall» o «Casa — rete Wi-Fi»)"))
         self.name.setAccessibleName(tr("Nome del progetto"))
@@ -295,6 +338,8 @@ class NewProjectDialog(QDialog):
                            "formato giusto da incollare qui sopra."))
         copy.clicked.connect(self._copy_request)
         v.addWidget(copy, 0, Qt.AlignmentFlag.AlignLeft)
+        self.type_picker.changed.connect(self._type_changed)
+        self._type_changed(self.type_picker.kind())
         self.err = QLabel()
         self.err.setStyleSheet(f"color: {C['errText']};")
         self.err.hide()
@@ -311,8 +356,16 @@ class NewProjectDialog(QDialog):
         row.addWidget(ok)
         v.addLayout(row)
 
+    def _type_changed(self, key: str):
+        example = pj.get_type(key).goal_example
+        self.goal.setPlaceholderText(tr("Obiettivo (facoltativo), {example}").format(example=tr(example)) if example
+                                     else tr("Obiettivo in una frase (facoltativo)"))
+
+    def project_kind(self) -> str:
+        return self.type_picker.kind()
+
     def _copy_request(self):
-        QGuiApplication.clipboard().setText(pj.import_request())
+        QGuiApplication.clipboard().setText(pj.import_request(self.project_kind()))
         self.err.setStyleSheet(f"color: {C['secondary']};")
         self.err.setText(tr("Richiesta copiata: incollala nell'altra IA, poi incolla qui la risposta."))
         self.err.show()
@@ -341,8 +394,8 @@ class NewProjectDialog(QDialog):
                 doc.sections.append([pj.section_title("private"), []])
             if self.goal.text().strip() and not doc.find("goal"):
                 doc.sections.insert(0, [pj.section_title("goal"), [self.goal.text().strip()]])
-            return pj.render(doc)
-        return pj.template(name, self.goal.text(), pasted)
+            return pj.add_type_sections(pj.render(doc), self.project_kind())
+        return pj.template(name, self.goal.text(), pasted, self.project_kind())
 
 
 class ChatProjectDialog(QDialog):
@@ -374,6 +427,8 @@ class ChatProjectDialog(QDialog):
         self.name.setPlaceholderText(tr("Nome del progetto"))
         self.name.setAccessibleName(tr("Nome del progetto"))
         v.addWidget(self.name)
+        self.type_picker = TypePicker()
+        v.addWidget(self.type_picker)
         self.hint = QLabel()
         self.hint.setWordWrap(True)
         self.hint.setStyleSheet(f"color: {C['secondary']};")
@@ -415,7 +470,9 @@ class ChatProjectDialog(QDialog):
             self.save.setText(tr("Salva in «{name}»").format(name=self._existing_name))
             self.create.setVisible(not self._save)
             self.save.setVisible(self._save)
+            self.type_picker.hide()   # c'è già: il tipo è il suo
         else:
+            self.type_picker.show()
             self.hint.setText("" if ok else tr("Scrivi il nome del progetto."))
             self.create.setText(tr("Crea"))
             self.save.setText(tr("Crea e salva la conversazione"))
@@ -433,6 +490,9 @@ class ChatProjectDialog(QDialog):
 
     def project_name(self) -> str:
         return " ".join(self.name.text().split())
+
+    def project_kind(self) -> str:
+        return self.type_picker.kind()
 
 
 # ------------------------------------------------------------------ salvataggio con anteprima
