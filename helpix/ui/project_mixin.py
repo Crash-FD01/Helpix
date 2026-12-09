@@ -450,12 +450,12 @@ class ProjectsMixin:
         return self._confirm_new_project(pj.project_name_from(name), True, missing=name or None)
 
     def _ask_new_project(self, name: str, save: bool, missing: str | None, existing: str | None):
-        """La finestra di conferma: (scelta, nome). Scelte: "create", "save", "open", "ai", "cancel"."""
+        """La finestra di conferma: (scelta, nome, tipo di progetto). Scelte: "create", "save", "open", "ai", "cancel"."""
         from .vault_dialogs import ChatProjectDialog
         dlg = ChatProjectDialog(name, save, missing=missing, existing=existing,
                                 can_save=self.engine == "web" or bool(self.session.messages), parent=self)
         dlg.exec()
-        return dlg.choice, dlg.project_name()
+        return dlg.choice, dlg.project_name(), dlg.project_kind()
 
     def _confirm_new_project(self, name: str, save: bool, missing: str | None = None):
         vault = self._vault_open()
@@ -466,7 +466,8 @@ class ProjectsMixin:
         except VaultError:
             projects = []
         same = next((p for p in projects if pj.same_name(p.name, name)), None)
-        choice, name = self._ask_new_project(name, save, missing, same.name if same else None)
+        choice, name, *rest = self._ask_new_project(name, save, missing, same.name if same else None)
+        kind = rest[0] if rest else None
         if choice == "ai":
             return None
         if choice == "cancel" or not name:
@@ -474,7 +475,7 @@ class ProjectsMixin:
         if choice == "open" and same is not None:   # esiste già con quel nome: lo si usa
             return (lambda: self._save_into(same.slug)) if save else (lambda: self._open_here(same.slug))
         try:
-            p = vault.create_project(name, pj.template(name))
+            p = vault.create_project(name, pj.template(name, kind=kind))
         except (VaultError, OSError) as exc:
             QMessageBox.warning(self, tr("Progetto"), tr("Non riesco a creare il progetto: {exc}").format(exc=exc))
             return False

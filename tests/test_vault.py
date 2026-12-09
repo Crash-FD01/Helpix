@@ -915,6 +915,59 @@ def test_grafo_del_progetto():
     assert {n.rel: n for n in p.graph().nodes}["dec:decisa nella nota vecchia"].origin == d
 
 
+
+def test_tipi_di_progetto():
+    """Il tipo aggiunge le sue sezioni tra Contesto e Decisioni, si scrive nelle proprietà in cima (come Obsidian),
+    dà all'IA un'indicazione e resta anche quando l'IA riscrive PROJECT.md senza proprietà."""
+    keys = [t.key for t in pj.project_types()]
+    assert keys[0] == pj.DEFAULT_TYPE and len(keys) == len(set(keys)) >= 5
+    for t in pj.project_types():   # nessuna sezione del tipo si confonde con quelle di sempre
+        assert all(pj.section_key(s) is None for s in t.sections), t.key
+    generic = pj.template("Casa", "rete")
+    assert not generic.startswith("---") and pj.project_type(generic).key == "generico"
+    assert pj.template("Casa", "rete", kind="generico") == generic   # i progetti di sempre restano uguali
+    text = pj.template("Pane", "Pane buono", kind="ricetta")
+    assert text.startswith("---\ntipo: ricetta\n---\n# Pane") and pj.title_of(text) == "Pane"
+    heads = [s[0] for s in pj.parse(text).sections]
+    assert heads[:6] == ["Obiettivo", "Contesto", "Ingredienti", "Procedimento", "Prove e varianti",
+                         "Decisioni in vigore"], heads
+    # contesto per l'IA: riga del tipo, niente proprietà grezze
+    ctx = pj.context_text("Pane", text, "")
+    assert "Tipo di progetto: Ricetta / cucina." in ctx and "tipo: ricetta" not in ctx and "## Ingredienti" in ctx
+    assert "Tipo di progetto" not in pj.context_text("Casa", generic, "")
+    # la richiesta di aggiornamento elenca le sezioni vere del progetto; le modifiche ci entrano
+    assert "Ingredienti, Procedimento, Prove e varianti, Decisioni in vigore" in pj.update_request(text)
+    res = pj.apply_update(text, pj.Update(ops=[("+", "Ingredienti", "500 g di farina"),
+                                               ("+", "Prove e varianti", "1a prova: troppo umido")]))
+    assert not res.warnings and "## Ingredienti\n- 500 g di farina" in res.text
+    assert pj.project_type(res.text).key == "ricetta"
+    # compattazione: l'IA toglie le proprietà e il titolo, il tipo e il titolo restano (proprietà in cima)
+    full = pj.apply_update(text, pj.Update(full_text="## Obiettivo\nPane\n\n## Stato\nok\n"))
+    assert full.text.startswith("---\ntipo: ricetta\n---") and pj.title_of(full.text) == "Pane"
+    # riepilogo incollato da un'altra IA: le sezioni del tipo che mancano arrivano prima delle decisioni
+    pasted = "# Wi-Fi\n\n## Obiettivo\nx\n\n## Sintomi\nsi stacca\n\n## Decisioni in vigore\n\n## Stato\nok\n"
+    out = pj.add_type_sections(pasted, "pc")
+    assert [s[0] for s in pj.parse(out).sections] == ["Obiettivo", "Sintomi", "Tentativi", "Soluzione",
+                                                      "Decisioni in vigore", "Stato"]
+    assert "si stacca" in out and pj.project_type(out).key == "pc"
+    assert pj.add_type_sections(pasted, "generico") == pj.render(pj.parse(pasted))
+    # altre proprietà di Obsidian restano; tipo sconosciuto o scritto per esteso
+    other = "---\ntags: [casa]\n---\n# X\n"
+    assert pj.with_type(other, "tutor").startswith("---\ntipo: tutor\ntags: [casa]\n---\n# X")
+    assert pj.with_type(pj.with_type(other, "tutor"), "generico") == other
+    assert pj.project_type("---\ntipo: astronave\n---\n# X").key == "generico"
+    assert pj.project_type("---\ntype: Ricetta / cucina\n---\n# X").key == "ricetta"
+    assert pj.project_type("# X\n\n---\ntipo: ricetta\n---\n").key == "generico"   # non in cima: non conta
+    # rinomina di un progetto senza «# titolo»: il titolo va dopo le proprietà
+    v = Vault(Path(tempfile.mkdtemp()) / "vault-tipi")
+    v.create_plain("Tipi")
+    p = v.create_project("Pane", "---\ntipo: ricetta\n---\n## Stato\nok\n")
+    v.rename_project(p.slug, "Pane nero")
+    assert p.text().startswith("---\ntipo: ricetta\n---\n# Pane nero") and pj.project_type(p.text()).key == "ricetta"
+    # import_request per il tipo
+    assert "Sintomi, Tentativi, Soluzione" in pj.import_request("pc")
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

@@ -837,7 +837,9 @@ class Vault:
                 lines[i] = f"# {name}"
                 break
         else:
-            lines = [f"# {name}", ""] + lines
+            from .project import front_matter_end
+            at = front_matter_end(lines)   # dopo le proprietà in cima (il tipo), che devono restare la prima cosa
+            lines[at:at] = [f"# {name}", ""]
         p.save_text("\n".join(lines).rstrip("\n") + "\n")
 
     def create_project(self, name: str, text: str) -> "Project":

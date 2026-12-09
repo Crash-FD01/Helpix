@@ -253,8 +253,10 @@ portachiavi di sistema.
 Un progetto è un lavoro che continua in più sessioni, anche con IA diverse. Helpix tiene un file breve con lo stato
 attuale (`PROJECT.md`) e lo dà all'IA all'inizio di ogni chat nuova: si riparte senza rispiegare e il contesto resta
 piccolo (circa 1000 token) invece di una cronologia che cresce. Specifica completa: [`PROGETTI.md`](PROGETTI.md).
-- **Selettore *Progetto*** nella barra: scegli un progetto o *Nuovo progetto…* (puoi incollare un riepilogo fatto da
-  un'altra IA; *Copia la richiesta per un'altra IA* te lo fa preparare nel formato giusto). Aprendolo, Helpix avvia un
+- **Selettore *Progetto*** nella barra: scegli un progetto o *Nuovo progetto…*, che chiede che tipo di progetto è
+  (Generico, Applicazione, Studio / tutor, Ricetta, Problema del PC, Scrittura: ogni tipo ha le sue sezioni e dice
+  all'IA come aiutarti). Puoi incollare un riepilogo fatto da un'altra IA; *Copia la richiesta per un'altra IA* te lo
+  fa preparare nel formato giusto. Aprendolo, Helpix avvia un
   task nuovo con il contesto: lo incolla nella chat web (tu premi Invio), lo mette nel messaggio di sistema del motore
   API o nelle istruzioni degli agenti nel terminale. Quando apri Helpix si parte sempre **senza progetto**: lo apri tu
   dal selettore quando serve.

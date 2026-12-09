@@ -73,6 +73,36 @@ Sezioni fisse, in quest'ordine:
 - Una decisione superata esce da `PROJECT.md` e resta nella nota della sessione in cui è stata sostituita
   («Decisione superata: … → …»): l'IA vede solo quelle in vigore.
 
+#### Tipi di progetto
+
+*Nuovo progetto* (e la finestra di «crea progetto X» scritto nella chat) chiede **«Che tipo di progetto è?»**. Il tipo
+aggiunge le sue sezioni tra *Contesto* e *Decisioni in vigore* e dà all'IA un'indicazione di una riga; le sezioni di
+sempre restano tutte (servono al Grafo e agli aggiornamenti).
+
+| Tipo | Sezioni in più | Indicazione per l'IA, in breve |
+|---|---|---|
+| Generico | — | — (come prima dei tipi) |
+| Applicazione / programma | Funzioni · Bug e problemi aperti · Versioni e rilasci | file, comandi e versioni precisi |
+| Studio / tutor | Argomenti · Esercizi · Dubbi | un passo alla volta, verifica che ho capito, niente soluzione subito |
+| Ricetta / cucina | Ingredienti · Procedimento · Prove e varianti | dosi precise, cosa è cambiato a ogni prova |
+| Problema del PC | Sintomi · Tentativi · Soluzione | errori esatti, niente tentativi già falliti, spiegare i comandi |
+| Scrittura | Struttura · Personaggi e temi · Revisioni | rispettare stile e scelte fatte |
+
+- Il tipo sta nelle proprietà in cima a `PROJECT.md`, nel formato di Obsidian; Generico non scrive niente, quindi i
+  progetti creati prima restano uguali:
+
+  ```markdown
+  ---
+  tipo: ricetta
+  ---
+  # Pane con lievito madre
+  ```
+- All'IA va la riga «Tipo di progetto: … . indicazione», non le proprietà grezze; la richiesta di aggiornamento
+  elenca le sezioni vere del progetto. Se l'IA, compattando, toglie le proprietà, Helpix rimette il tipo.
+- Un riepilogo incollato in *Nuovo progetto* riceve le sezioni del tipo che gli mancano (prima delle decisioni);
+  quelle che ha già non si toccano. Il pannello Vault mostra «Tipo di progetto: …» al posto delle proprietà.
+- I tipi e le loro indicazioni sono in `PROJECT_TYPES` (`helpix/project.py`).
+
 ### Note e indice
 
 - Nota: `note/2026-11-07-titolo-breve.md`, con titolo, data, IA usata, testo, decisioni prese e decisioni superate
