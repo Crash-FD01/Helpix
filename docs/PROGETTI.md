@@ -249,31 +249,48 @@ sola quando esci da Helpix. All'apertura si adatta allo schermo.
 In alto una striscia *Beta* con *Esporta in chiaro*, *Importa…* e *Guida*; *Segnala un problema* è nell'ingranaggio delle
 impostazioni.
 
-### Grafo: la mappa delle decisioni
+### Grafo: l'albero del progetto
 
-Terzo pulsante accanto a *Leggi/Modifica*. Non è l'elenco delle note in un'altra forma: mostra **perché il
-progetto è arrivato dov'è**.
-- **Linea del tempo** (a sinistra, dall'alto in basso): *Inizio del progetto*, le sessioni (le note, in ordine di
-  indice) e in fondo lo **stato attuale** (PROJECT.md, in blu, con la riga di *Stato*).
-- **Decisioni** (a destra), all'altezza della sessione in cui sono nate: *in vigore* (barra verde), *superate*
-  (barrate, «superata il …», con la freccia arancione verso quella che le ha sostituite) o *tolte* (superate senza
-  sostituto). Accanto allo stato, i **prossimi passi**.
-- Il pallino indica cosa va all'IA nella prossima chat: stato, decisioni in vigore, ultime sessioni dell'indice.
-- I file citati da una nota sono un numero sulla nota (nomi nel suggerimento); i link `[[…]]` tra note non vicine
-  sono archi sottili a sinistra. Così il grafo resta compatto: un nodo per ogni cosa che conta.
-- Passando sopra un nodo si accendono lui e i suoi collegamenti; il suggerimento dice dove è stata presa una
-  decisione e da cosa è stata sostituita. **Un clic apre la nota da cui viene** (per una decisione, la sessione in
-  cui è nata; per *Inizio*, la versione più vecchia di PROJECT.md che c'è ancora).
-- La rotella scorre, Ctrl + rotella ingrandisce, si trascina lo sfondo; *Adatta* rimette tutto in vista (o, se è
-  lungo, la parte finale a larghezza piena).
+Terzo pulsante accanto a *Leggi/Modifica*. Mostra **cosa è fatto e cosa manca**, da sinistra a destra:
+- l'**Obiettivo** (in blu);
+- i **rami**: *Prossimi passi* e ogni sezione di PROJECT.md che ha caselle (`- [ ]` / `- [x]`), cioè le sezioni
+  del tipo di progetto o sezioni scritte dall'utente. Ogni ramo ha la freccia ▾/▸, il conteggio «fatti/totale» e
+  una barretta; un ramo con tutti i punti fatti è **verde e chiuso** («Ramo chiuso · 3/3»);
+- i **punti**: ✓ verdi se fatti, gialli se aperti. Le righe rientrate sotto un punto sono un **sotto-ramo**
+  (fatto quando lo sono tutti i suoi punti):
 
-Da dove vengono i dati (niente IA, niente token in più):
-- decisioni in vigore e prossimi passi da PROJECT.md;
-- dalla nota di ogni salvataggio: «## Decisioni prese» (scritta da Helpix con le decisioni aggiunte in quel
-  salvataggio) e «## Decisioni superate» (vecchia → nuova);
-- dove è nata una decisione: la nota che la elenca; altrimenti la sessione dello stesso giorno (l'ultima), poi
-  l'ultima precedente, poi *Inizio*. Vale anche per le note salvate prima di questa versione e per le decisioni
-  scritte a mano in PROJECT.md.
+  ```markdown
+  ## Funzioni
+  - [ ] Vault
+    - [x] Esporta in .zip
+    - [ ] Grafo ad albero
+  - [ ] Finestra rapida col progetto
+  ```
+
+  Nei *Prossimi passi* una riga senza casella vale come aperta. *Obiettivo, Contesto, Decisioni, Stato,
+  Riferimenti* e *Solo per me* non sono rami: sono il racconto del progetto.
+
+Per restare leggibile anche quando il progetto è lungo:
+- **Si parte dall'essenziale**: i rami con punti aperti sono aperti, quelli finiti chiusi; con **Solo aperti**
+  (predefinito) i punti fatti di ogni ramo o sotto-ramo si raccolgono in una riga «✓ N fatti · Mostra». **Tutti**
+  li mostra sempre.
+- **Un clic su un ramo** lo apre o lo chiude; per un sotto-ramo la freccia (o il doppio clic). *Apri tutto* /
+  *Chiudi tutto* in alto. Helpix ricorda cosa hai aperto in ogni progetto: nelle impostazioni va solo
+  un'impronta (hash) dei nomi, mai il testo, perché il file delle impostazioni è in chiaro anche con il vault
+  cifrato.
+- **Un clic su un punto** apre a destra la **scheda semplice**: percorso, stato, l'ultima nota che lo cita, e
+  *Vista dettagliata*, *Segna come fatto* / *Segna come aperto*, *Riprendi con l'IA da qui*.
+- **Vista dettagliata**: i punti del sotto-ramo, le note delle sessioni che citano il punto (un clic apre la
+  nota), la riga di PROJECT.md. *← Grafo* torna all'albero.
+- **Segna come fatto** mette la casella in PROJECT.md (`- [ ]` → `- [x]`; una riga senza casella la riceve), senza
+  IA, con una versione precedente salvata come per *Modifica*.
+- **Riprendi con l'IA da qui**: chat nuova con il contesto del progetto e la riga «Ripartiamo da questo punto: «…»
+  (ramo …)»; nella chat web è in fondo al contesto incollato, con API e agenti è pronta nella casella del messaggio.
+- Ctrl + rotella ingrandisce, si trascina lo sfondo per spostarsi.
+
+L'IA tiene aggiornate le caselle: la richiesta di aggiornamento dice di scrivere le cose da fare con la casella e di
+segnarle fatte con `~ Sezione: [ ] cosa => [x] cosa` invece di toglierle (il rientro di un sotto-ramo resta). Tutto
+viene da PROJECT.md e dalle note (`project.project_tree`, `Project.notes_mentioning`): niente IA, niente token in più.
 
 L'albero si apre e si chiude con un clic (freccia ▸/▾ disegnata da Helpix). Il pulsante «⋯» e il tasto destro
 danno *Rinomina il progetto* (cambia il «# titolo», la cartella resta), *Elimina la nota/il file/la bozza* ed
@@ -416,7 +433,7 @@ Per togliere la beta:
 | `helpix/project.py` | Testo di contesto, richiesta e lettura di `HELPIX-PROJECT`, applicazione delle modifiche, `HELPIX-NOTA` |
 | `helpix/passwords.py` | Robustezza della password, codici e frasi casuali (`data/parole-it.txt`) |
 | `helpix/ui/vault_panel.py` | Pannello Vault (e la resa Markdown delle note) |
-| `helpix/ui/vault_graph.py` | Vista Grafo, la mappa delle decisioni (`Project.graph()` in `vault.py` dà nodi e collegamenti) |
+| `helpix/ui/vault_graph.py` | Vista Grafo, l'albero del progetto (`project.project_tree()` dà rami e punti) |
 | `helpix/ui/tour.py` | Giri a nuvolette, anche quelli dei progetti e del pannello |
 | `helpix/ui/vault_dialogs.py` | Nuovo progetto, salvataggio con anteprima, creazione/sblocco/recupero del vault, impostazioni |
 | `helpix/ui/project_mixin.py` | Selettore, apertura, salvataggio, promemoria, bozze, barra HELPIX-NOTA, blocco, `helpix vault` |

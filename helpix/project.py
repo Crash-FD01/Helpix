@@ -324,7 +324,7 @@ def recent_index_lines(index_text: str, n: int = RECENT_NOTES) -> list[str]:
 
 
 def context_text(name: str, project_text: str, index_text: str, *, for_chat: bool = True,
-                 agent_cmds: tuple[str, str] | None = None) -> str:
+                 agent_cmds: tuple[str, str] | None = None, focus: str | None = None) -> str:
     """Testo da dare all'IA all'apertura del progetto (mai la sezione «Solo per me»)."""
     body = without_front_matter(strip_private(project_text)).strip()
     recent = recent_index_lines(index_text)
@@ -344,6 +344,8 @@ def context_text(name: str, project_text: str, index_text: str, *, for_chat: boo
         parts.append(tr("Le note più vecchie sono in un archivio. Se te ne serve una, scrivi su una riga da sola "
                         "`{marker}: titolo della nota` e te la passerò. Non inventare il contenuto delle note che "
                         "non hai.").format(marker=NOTE_MARKER))
+    if focus:   # «Riprendi con l'IA da qui» dal Grafo
+        parts += ["", focus]
     if for_chat:
         parts.append(tr("Rispondi in una riga che hai il contesto, poi aspetta la mia domanda."))
     return "\n".join(parts).strip() + "\n"
@@ -360,6 +362,7 @@ def _format_rules(today: str, project_text: str = "") -> str:
   = Sezione: nuovo testo dell'intera sezione
 Sezioni: {heads}. Non toccare «{private}».
 Le decisioni nuove iniziano con la data di oggi ({today}); una decisione che ne sostituisce un'altra si scrive con ~.
+Le cose da fare hanno la casella: «[ ] cosa» aperta, «[x] cosa» fatta. Quando una è fatta non toglierla: ~ Sezione: [ ] cosa => [x] cosa.
 Aggiorna sempre lo Stato. Se non cambia niente, scrivi solo la NOTA e il testo.""").format(
         heads=heads, private=section_title("private"), today=today)
 
@@ -456,6 +459,7 @@ def parse_update(text: str) -> Update | None:
 
 def _clean_line(line: str) -> str:
     t = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s+", "", line or "").strip()
+    t = _CHECK.sub("", t)   # «[ ] cosa» e «[x] cosa» valgono come «cosa» quando si cerca la riga
     return _DATE.sub("", t).strip(" -–—:")
 
 
@@ -547,7 +551,7 @@ def apply_update(project_text: str, update: Update, today: str | None = None) ->
                 res.warnings.append(tr("Riga da sostituire non trovata in «{s}»: {t}").format(s=label, t=old))
                 continue
             before = lines[idx]
-            lines[idx] = new
+            lines[idx] = before[:len(before) - len(before.lstrip())] + new   # il rientro (sotto-ramo) resta
             if key == "decisions":
                 res.superseded.append((_clean_line(before), _clean_line(new)))
             res.applied.append(tr("Sostituita in «{s}»: {a} → {b}").format(s=label, a=_clean_line(before),
@@ -607,6 +611,190 @@ def decisions_in_force(project_text: str) -> list[tuple[str, str]]:
         m = _DATE.match(t)
         out.append((m.group(0) if m else "", _clean_line(t)))
     return out
+
+
+# ------------------------------------------------------------------ albero dei punti (vista Grafo)
+_CHECK = re.compile(r"^\[([ xX])\]\s*")
+_ITEM = re.compile(r"^(?P<indent>[ \t]*)(?:[-*+]|\d+[.)])\s+(?P<rest>.*)$")
+# sezioni che non diventano rami: sono il racconto del progetto, non cose da fare
+_NOT_BRANCH = {"goal", "context", "decisions", "status", "refs", "private"}
+
+
+@dataclass
+class TreeItem:
+    """Un punto del grafo: una riga d'elenco di PROJECT.md, con le righe rientrate sotto come figli.
+
+    `checked` è la casella della riga («- [x]»); un punto con figli è fatto quando lo sono tutti i figli (o quando
+    ha la sua casella spuntata)."""
+    text: str
+    checked: bool
+    line: int                       # numero di riga (da 0) in PROJECT.md, per «Segna come fatto»
+    path: str                       # chiave stabile («Funzioni/Vault/Grafo ad albero») per ricordare cosa è aperto
+    children: list["TreeItem"] = field(default_factory=list)
+    has_box: bool = True
+
+    @property
+    def done(self) -> bool:
+        if self.checked:
+            return True
+        return bool(self.children) and all(c.done for c in self.children)
+
+    def leaves(self) -> list["TreeItem"]:
+        if not self.children:
+            return [self]
+        out = []
+        for c in self.children:
+            out += c.leaves()
+        return out
+
+    def counts(self) -> tuple[int, int]:
+        """(fatti, totale) contando i punti senza figli."""
+        if self.checked and self.children:
+            n = len(self.leaves())
+            return n, n
+        if not self.children:
+            return (1 if self.checked else 0), 1
+        done = total = 0
+        for c in self.children:
+            d, t = c.counts()
+            done, total = done + d, total + t
+        return done, total
+
+
+@dataclass
+class TreeBranch:
+    title: str
+    key: str | None                 # chiave della sezione di sempre («next») o None per quelle del tipo / dell'utente
+    items: list[TreeItem] = field(default_factory=list)
+
+    @property
+    def path(self) -> str:
+        return self.title
+
+    def counts(self) -> tuple[int, int]:
+        done = total = 0
+        for it in self.items:
+            d, t = it.counts()
+            done, total = done + d, total + t
+        return done, total
+
+    @property
+    def done(self) -> bool:
+        d, t = self.counts()
+        return t > 0 and d == t
+
+
+@dataclass
+class Tree:
+    goal: str
+    branches: list[TreeBranch] = field(default_factory=list)
+
+    def counts(self) -> tuple[int, int]:
+        done = total = 0
+        for b in self.branches:
+            d, t = b.counts()
+            done, total = done + d, total + t
+        return done, total
+
+    def find(self, path: str) -> tuple[TreeBranch | None, list[TreeItem]]:
+        """Il ramo e la catena di punti (dal primo livello a quello cercato) per una chiave `path`."""
+        for b in self.branches:
+            chain: list[TreeItem] = []
+
+            def walk(items):
+                for it in items:
+                    chain.append(it)
+                    if it.path == path or walk(it.children):
+                        return True
+                    chain.pop()
+                return False
+            if walk(b.items):
+                return b, chain
+        return None, []
+
+
+def _indent_width(s: str) -> int:
+    return len(s.expandtabs(4))
+
+
+def project_tree(project_text: str) -> Tree:
+    """L'albero del Grafo: l'obiettivo, poi un ramo per ogni sezione che ha cose da fare.
+
+    È un ramo «Prossimi passi» (ogni riga è un punto: senza casella vale aperta) e ogni altra sezione che ha almeno
+    una casella «- [ ]» / «- [x]» (quelle del tipo, o sezioni dell'utente). Le righe rientrate sotto una riga ne
+    sono i figli: un sotto-ramo. Niente IA: solo il testo del file."""
+    lines = (project_text or "").splitlines()
+    goal_lines = section_lines(project_text, "goal")
+    goal = next((g for g in goal_lines if g.strip() not in ("-", "")), "")
+    branches: list[TreeBranch] = []
+    cur: TreeBranch | None = None
+    raw: list[tuple[int, int, str]] = []     # (riga, rientro, testo dopo il trattino) della sezione corrente
+
+    def close():
+        if cur is None:
+            return
+        has_box = any(_CHECK.match(t) for _, _, t in raw)
+        if cur.key != "next" and not has_box:
+            return
+        stack: list[tuple[int, TreeItem]] = []
+        seen: dict[str, int] = {}
+        for ln, ind, t in raw:
+            m = _CHECK.match(t)
+            text = _CHECK.sub("", t).strip() if m else t.strip()
+            if not text or text == "-":
+                continue
+            while stack and stack[-1][0] >= ind:
+                stack.pop()
+            parent = stack[-1][1] if stack else None
+            base = (parent.path if parent else cur.title) + "/" + _norm(text)[:60]
+            n = seen.get(base, 0)
+            seen[base] = n + 1
+            item = TreeItem(text, bool(m and m.group(1) in "xX"), ln, base + (f"#{n}" if n else ""),
+                            has_box=bool(m))
+            (parent.children if parent else cur.items).append(item)
+            stack.append((ind, item))
+        if cur.items:
+            branches.append(cur)
+
+    for i, line in enumerate(lines):
+        if line.startswith("## "):
+            close()
+            title = line[3:].strip()
+            key = section_key(title)
+            cur = None if key in _NOT_BRANCH else TreeBranch(title, key)
+            raw = []
+            continue
+        if cur is None:
+            continue
+        m = _ITEM.match(line)
+        if m:
+            raw.append((i, _indent_width(m.group("indent")), m.group("rest")))
+        elif line.strip() and raw and _indent_width(line) > raw[-1][1]:
+            ln, ind, t = raw[-1]
+            raw[-1] = (ln, ind, t + " " + line.strip())   # seguito della riga precedente
+    close()
+    # «Prossimi passi» per ultimo, come nel file di sempre
+    branches.sort(key=lambda b: b.key == "next")
+    return Tree(goal, branches)
+
+
+def set_done(project_text: str, line: int, done: bool = True) -> str:
+    """PROJECT.md con la casella della riga `line` spuntata (o tolta). Una riga senza casella la riceve."""
+    lines = (project_text or "").split("\n")
+    if not 0 <= line < len(lines):
+        raise IndexError(line)
+    m = _ITEM.match(lines[line])
+    if not m:
+        raise ValueError(lines[line])
+    rest = _CHECK.sub("", m.group("rest"))
+    bullet = lines[line][len(m.group("indent")):].split(" ", 1)[0]
+    lines[line] = f"{m.group('indent')}{bullet} [{'x' if done else ' '}] {rest}"
+    return "\n".join(lines)
+
+
+def focus_line(item_text: str, branch: str) -> str:
+    """Per «Riprendi con l'IA da qui»: da quale punto si riparte."""
+    return tr("Ripartiamo da questo punto: «{item}» (ramo {branch}).").format(item=item_text, branch=branch)
 
 
 def section_lines(project_text: str, key: str) -> list[str]:

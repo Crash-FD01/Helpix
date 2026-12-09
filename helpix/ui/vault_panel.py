@@ -219,6 +219,7 @@ def _bold(label: QLabel) -> QLabel:
 
 class VaultPanel(QDialog):
     resume = Signal(str)          # riprendi il progetto (slug) in una chat nuova
+    resume_from = Signal(str, str)  # riprendi il progetto (slug) partendo da un punto del Grafo (testo per l'IA)
     paste = Signal(str)           # incolla questo testo nella chat attiva
     lock_requested = Signal()
     export_requested = Signal()
@@ -231,7 +232,7 @@ class VaultPanel(QDialog):
     project_restored = Signal(str)
 
     def __init__(self, vault: Vault, parent=None, active: str | None = None, keep_versions: int = 20,
-                 assistant=None, frameless: bool = False, rounded: bool = False):
+                 assistant=None, frameless: bool = False, rounded: bool = False, settings=None):
         """Finestra indipendente (parent=None): non resta sopra a Helpix e ha la sua voce nella barra delle
         applicazioni. Con `frameless` usa la barra integrata di Helpix invece di quella del sistema."""
         super().__init__(parent)
@@ -239,6 +240,8 @@ class VaultPanel(QDialog):
         self.active = active
         self.keep_versions = keep_versions
         self.assistant = assistant or (lambda: "")
+        self.settings = settings   # per ricordare i rami aperti del Grafo, progetto per progetto
+        self._graph_slug: str | None = None
         self.current: tuple[str, str, str] | None = None   # (tipo, slug, percorso)
         self._items: dict[str, QTreeWidgetItem] = {}
         self.frameless = frameless
@@ -454,7 +457,7 @@ class VaultPanel(QDialog):
         self.btn_edit.setText(tr("Modifica"))
         self.btn_graph = QToolButton()
         self.btn_graph.setText(tr("Grafo"))
-        self.btn_graph.setToolTip(tr("La mappa delle decisioni: quando sono nate, quali sono superate e da cosa, lo stato e i prossimi passi"))
+        self.btn_graph.setToolTip(tr("L'albero del progetto: obiettivo, rami e punti, fatti (✓) e aperti (●)"))
         group = QButtonGroup(self)
         for b in (self.btn_read, self.btn_edit, self.btn_graph):
             b.setCheckable(True)
@@ -561,6 +564,9 @@ class VaultPanel(QDialog):
         ev.addLayout(er)
         self.graph_page = GraphPage()
         self.graph_page.activated.connect(self._graph_open)
+        self.graph_page.done_requested.connect(self._graph_done)
+        self.graph_page.resume_requested.connect(self._graph_resume)
+        self.graph_page.state_changed.connect(self._graph_state_save)
         theme.manager().changed.connect(lambda _d: self.graph_page.refresh_theme())
         self.stack.addWidget(self.view)
         self.stack.addWidget(edit_page)
@@ -1031,18 +1037,69 @@ class VaultPanel(QDialog):
         kind, slug, rel = self.current
         p = self.vault.project(slug)
         try:
-            graph = p.graph(recent=pj.RECENT_NOTES)
+            text = p.text()
         except (KeyError, VaultError):
             return
         self.crumb.setText(f"{self.vault.name}  /  {p.name}  /  {tr('Grafo')}")
         self.title.setText(p.name)
-        self.meta.setText(tr("Le sessioni dalla prima all'ultima e, accanto a ognuna, le decisioni prese lì; "
-                             "in fondo lo stato attuale e i prossimi passi"))
+        kind_name = tr(pj.project_type(text).name)
+        self.meta.setText(tr("Tipo: {kind} · l'obiettivo, i rami e i punti: ✓ fatti, ● aperti").format(kind=kind_name))
         self.meter_box.hide()
         self.btn_paste.hide()
         self.btn_restore.hide()
-        self.graph_page.set_graph(graph, current=rel)
+        state = None
+        if self._graph_slug != slug:   # progetto diverso: albero da capo, con quello che avevi aperto lì
+            self.graph_page.reset()
+            self._graph_slug = slug
+            state = self._graph_state(slug)
+        self.graph_page.mentions = lambda t, p=p: p.notes_mentioning(t)
+        self.graph_page.set_tree(pj.project_tree(text), state)
         self.stack.setCurrentIndex(2)
+
+    def _graph_state(self, slug: str) -> dict:
+        if self.settings is None:
+            return {}
+        from .vault_graph import state_key
+        all_ = self.settings.get("graph_state", {}) or {}
+        return all_.get(state_key(slug), {}) if isinstance(all_, dict) else {}
+
+    def _graph_state_save(self, state: dict):
+        if self.settings is None or not self._graph_slug:
+            return
+        from .vault_graph import state_key
+        all_ = dict(self.settings.get("graph_state", {}) or {})
+        all_[state_key(self._graph_slug)] = state   # impronte: niente nomi di progetti in chiaro
+        self.settings.set("graph_state", all_)
+
+    def _graph_done(self, path: str, done: bool):
+        """«Segna come fatto» / «Segna come aperto»: la casella in PROJECT.md (una versione nuova, come Modifica)."""
+        if not self.current:
+            return
+        slug = self.current[1]
+        try:
+            p = self.vault.project(slug)
+            text = p.text()
+            _b, chain = pj.project_tree(text).find(path)   # riletto adesso: la riga giusta anche se il file è cambiato
+            if not chain:
+                raise KeyError(path)
+            p.save_text(pj.set_done(text, chain[-1].line, done), keep=self.keep_versions)
+        except (KeyError, VaultError, ValueError, IndexError, OSError) as exc:
+            QMessageBox.warning(self, tr("Vault"), tr("Non riesco a cambiare il punto: {exc}").format(exc=exc))
+            return
+        self.changed.emit(slug)
+        self._show_graph()
+
+    def _graph_resume(self, path: str):
+        if not self.current:
+            return
+        slug = self.current[1]
+        try:
+            branch, chain = pj.project_tree(self.vault.project(slug).text()).find(path)
+        except (KeyError, VaultError):
+            return
+        if chain:
+            where = " › ".join([branch.title] + [c.text for c in chain[:-1]])
+            self.resume_from.emit(slug, pj.focus_line(chain[-1].text, where))
 
     def _graph_open(self, rel: str):
         """Clic su un nodo: apre la nota (o il file, o PROJECT.md) nel pannello, in lettura."""

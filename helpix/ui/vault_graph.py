@@ -1,36 +1,46 @@
 # SPDX-FileCopyrightText: 2026 Crash
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Vista Grafo del pannello Vault: la mappa delle decisioni del progetto.
+"""Vista Grafo del pannello Vault: l'albero del progetto.
 
-Due colonne, dall'alto in basso:
-- a sinistra la linea del tempo: «Inizio», le sessioni (le note, dalla più vecchia) e in fondo lo stato attuale
-  (PROJECT.md);
-- a destra, all'altezza della sessione in cui sono nate, le decisioni: in vigore (barra verde), superate (barrate,
-  con la freccia verso quella che le ha sostituite) o tolte; accanto allo stato i prossimi passi.
-Si capisce perché il progetto è arrivato dov'è, non solo l'ordine delle note. I file citati da una nota sono un
-numero sulla nota; i link [[…]] tra note sono archi sottili a sinistra.
+Da sinistra a destra: l'obiettivo, i rami (le sezioni con cose da fare: quelle del tipo di progetto, «Prossimi passi»
+e ogni sezione con caselle «- [ ]»), i punti. Le righe rientrate sotto un punto sono un sotto-ramo. Punto fatto: spunta
+verde; aperto: giallo. Un ramo con tutti i punti fatti si chiude ed è verde.
 
-Disposizione fissa (si legge come una pagina e non cambia a ogni apertura). Passando sopra un nodo si accendono
-lui e i suoi collegamenti; un clic apre la nota da cui viene. Rotella per scorrere, Ctrl + rotella per lo zoom.
+Si parte dall'essenziale: i rami con punti aperti sono aperti, quelli finiti chiusi; con «Solo aperti» i punti fatti
+di ogni ramo si raccolgono in una riga «✓ N fatti». Un clic su un ramo lo apre o lo chiude (Helpix se lo ricorda per
+ogni progetto); un clic su un punto apre a destra la scheda semplice, da cui si passa alla vista dettagliata.
+Tutto viene da PROJECT.md e dalle note (`project.project_tree`, `Project.notes_mentioning`): niente IA, niente token.
 """
 from __future__ import annotations
 
-import math
+import hashlib
+import html
+from dataclasses import dataclass
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPolygonF, QTextOption
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QFrame, QGraphicsItem, QGraphicsObject, QGraphicsScene, QGraphicsView, QHBoxLayout,
-                               QLabel, QPushButton, QVBoxLayout, QWidget)
+                               QLabel, QPushButton, QScrollArea, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
+from .. import project as pj
 from ..i18n import tr
-from ..theme import C
+from ..theme import C, mono_font
 
-TIME_W = 220                       # colonna del tempo
-NOTE_H, START_H, STATE_H = 48, 34, 62
-DEC_X = TIME_W / 2 + 44            # bordo sinistro della colonna delle decisioni
-DEC_W, DEC_H, STEP_H = 300, 50, 34
-GAP = 10                           # tra due decisioni della stessa sessione
-ROW_GAP = 22                       # tra una sessione (con le sue decisioni) e la successiva
+GOAL_W, GOAL_H = 170, 104
+BR_W, BR_H = 220, 54
+IT_W, ROW_H, ROW_STEP = 290, 34, 42
+COL_GAP = 40
+INDENT = 26
+BRANCH_GAP = 22
+BR_X = GOAL_W + COL_GAP
+IT_X = BR_X + BR_W + COL_GAP
+YELLOW, YELLOW_EDGE = "#F5B400", "#B07800"   # il «giallo» dei punti aperti, uguale nei due temi
+
+
+def state_key(text: str) -> str:
+    """Impronta di un ramo o di un punto per ricordare se è aperto: nelle impostazioni (in chiaro anche con il vault
+    cifrato) non va mai il testo del progetto."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
 def _qc(key: str, alpha: float = 1.0) -> QColor:
@@ -39,491 +49,833 @@ def _qc(key: str, alpha: float = 1.0) -> QColor:
     return c
 
 
-def _small(base: QFont, delta: float = 1.5) -> QFont:
-    f = QFont(base)
-    f.setPointSizeF(max(7.5, base.pointSizeF() - delta))
-    return f
+def _check(p: QPainter, center: QPointF, r: float):
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(_qc("ok"))
+    p.drawEllipse(center, r, r)
+    pen = QPen(QColor(C["page"]), max(1.4, r / 4.5))
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    path = QPainterPath(center + QPointF(-r * 0.45, 0.05 * r))
+    path.lineTo(center + QPointF(-r * 0.12, r * 0.38))
+    path.lineTo(center + QPointF(r * 0.48, -r * 0.32))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawPath(path)
 
 
-class _Node(QGraphicsObject):
-    def __init__(self, view: "GraphView", node, w: float, h: float):
+def _dot(p: QPainter, center: QPointF, r: float):
+    p.setPen(QPen(QColor(YELLOW_EDGE), 1.4))
+    p.setBrush(QColor(YELLOW))
+    p.drawEllipse(center, r - 0.7, r - 0.7)
+
+
+def _chevron(p: QPainter, center: QPointF, open_: bool, color: QColor):
+    pen = QPen(color, 1.6)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    path = QPainterPath()
+    if open_:
+        path.moveTo(center + QPointF(-4, -2))
+        path.lineTo(center + QPointF(0, 2))
+        path.lineTo(center + QPointF(4, -2))
+    else:
+        path.moveTo(center + QPointF(-2, -4))
+        path.lineTo(center + QPointF(2, 0))
+        path.lineTo(center + QPointF(-2, 4))
+    p.drawPath(path)
+
+
+@dataclass
+class Row:
+    kind: str                     # "item", "sub" (punto con figli), "done" (fatti raccolti)
+    depth: int
+    item: pj.TreeItem | None = None
+    container: str = ""           # "done": ramo o sotto-ramo di cui raccoglie i fatti
+    count: int = 0
+    parent: int | None = None     # indice della riga «sub» da cui pende (None: dal ramo)
+    y: float = 0.0
+
+
+class _Box(QGraphicsObject):
+    """Un rettangolo dell'albero: obiettivo, ramo, punto, sotto-ramo o riga dei fatti raccolti."""
+
+    def __init__(self, view: "TreeView", kind: str, w: float, h: float, data=None, depth: int = 0):
         super().__init__()
-        self.view, self.node, self.w, self.h = view, node, w, h
-        self.dim = self.hot = self.current = False
-        self.setAcceptHoverEvents(True)
-        if node.open_rel:
+        self.view, self.kind, self.w, self.h, self.data, self.depth = view, kind, w, h, data, depth
+        self.container = ""
+        self.hot = False
+        self.setAcceptHoverEvents(kind != "goal")
+        if kind != "goal":
             self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip(view.tooltip(node))
+        tip = {"branch": lambda: data.title, "item": lambda: data.text, "sub": lambda: data.text}.get(kind)
+        if tip:
+            self.setToolTip(tip())
 
     def boundingRect(self) -> QRectF:  # noqa: N802
-        return QRectF(-self.w / 2 - 6, -self.h / 2 - 6, self.w + 12, self.h + 12)
+        return QRectF(-3, -3, self.w + 6, self.h + 6)
 
     def rect(self) -> QRectF:
-        return QRectF(-self.w / 2, -self.h / 2, self.w, self.h)
+        return QRectF(0, 0, self.w, self.h)
 
-    # punti di aggancio
-    def left(self) -> QPointF:
-        return self.pos() + QPointF(-self.w / 2, 0)
-
-    def right(self) -> QPointF:
-        return self.pos() + QPointF(self.w / 2, 0)
-
-    def top(self) -> QPointF:
-        return self.pos() + QPointF(0, -self.h / 2)
-
-    def bottom(self) -> QPointF:
-        return self.pos() + QPointF(0, self.h / 2)
-
+    # -------------------------------------------------------------- disegno
     def paint(self, p: QPainter, _opt, _w=None):
-        n = self.node
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setOpacity(0.25 if self.dim else 1.0)
-        r = self.rect()
         base = QFont(self.view.font())
-        kind = n.kind
-        radius = 10
-        # sfondo e bordo
-        if kind == "state":
-            fill, border = _qc("accentBg"), _qc("accentBg")
-        elif kind == "start":
-            fill, border, radius = _qc("panel2"), _qc("border"), self.h / 2
-        elif kind == "step":
-            fill, border, radius = _qc("page"), _qc("border"), self.h / 2
-        elif kind == "decision" and n.status != "in_force":
-            fill, border = _qc("panel2"), _qc("border")
-        else:
-            fill, border = _qc("panel"), _qc("border")
-        if self.hot:
-            border = _qc("text") if kind == "state" else _qc("accent")
-        pen = QPen(border, 2.2 if self.hot else 1.0)
-        if kind in ("step",) or (kind == "decision" and n.status != "in_force"):
-            pen.setStyle(Qt.PenStyle.DashLine)
-        p.setPen(pen)
-        p.setBrush(fill)
-        p.drawRoundedRect(r, radius, radius)
-        if self.current:
-            p.setPen(QPen(_qc("accent", 0.45), 5))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRoundedRect(r.adjusted(-3, -3, 3, 3), radius + 3, radius + 3)
-        if kind == "decision" and n.status == "in_force":   # barra verde: in vigore
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(_qc("ok"))
-            p.drawRoundedRect(QRectF(r.left() + 5, r.top() + 8, 3.5, r.height() - 16), 1.5, 1.5)
-        getattr(self, "_paint_" + kind)(p, r, base)
+        getattr(self, "_paint_" + self.kind)(p, self.rect(), base)
 
-    def _paint_start(self, p, r, base):
-        p.setFont(_small(base, 0.5))
+    @staticmethod
+    def _text(p, rect: QRectF, text: str, font: QFont, color: QColor):
+        p.setFont(font)
+        p.setPen(color)
+        el = QFontMetrics(font).elidedText(text, Qt.TextElideMode.ElideRight, int(rect.width()))
+        p.drawText(rect, int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), el)
+
+    @staticmethod
+    def _count(p, r: QRectF, num: str, base: QFont, top: float = 0, height: float | None = None) -> float:
+        w = QFontMetrics(base).horizontalAdvance(num) + 4
+        p.setFont(base)
         p.setPen(_qc("secondary"))
-        p.drawText(r, Qt.AlignmentFlag.AlignCenter, tr("Inizio del progetto"))
+        p.drawText(QRectF(r.width() - 10 - w, top, w, height if height is not None else r.height()),
+                   int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), num)
+        return w
 
-    def _paint_note(self, p, r, base):
-        n = self.node
-        inner = r.adjusted(12, 7, -12, -7)
-        title = QFont(base)
-        title.setBold(True)
-        p.setFont(title)
-        p.setPen(_qc("text"))
-        right_pad = 0
-        p.drawText(inner.adjusted(0, 0, -right_pad, 0), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft,
-                   QFontMetrics(title).elidedText(n.title, Qt.TextElideMode.ElideRight, int(inner.width())))
-        small = _small(base)
+    def _paint_goal(self, p, r, base):
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_qc("accentBg"))
+        p.drawRoundedRect(r, 12, 12)
+        small = QFont(base)
+        small.setPointSizeF(max(7.5, base.pointSizeF() - 1.5))
+        small.setBold(True)
         p.setFont(small)
-        p.setPen(_qc("secondary"))
-        bits = [n.date or tr("senza data")]
-        if n.files:
-            bits.append(tr("{n} file").format(n=len(n.files)))
-        p.drawText(inner, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft, "  ·  ".join(bits))
-        if n.in_context:
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(_qc("accent"))
-            p.drawEllipse(QPointF(r.right() - 12, r.bottom() - 12), 3.5, 3.5)
-
-    def _paint_state(self, p, r, base):
-        n = self.node
-        inner = r.adjusted(12, 8, -12, -8)
-        p.setFont(_small(base))
-        p.setPen(QColor(255, 255, 255, 210))
-        p.drawText(inner, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, tr("Stato attuale · PROJECT.md"))
-        title = QFont(base)
-        title.setBold(True)
-        p.setFont(title)
         p.setPen(QColor("#FFFFFF"))
-        text = n.summary or n.title
-        p.drawText(inner, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft,
-                   QFontMetrics(title).elidedText(text, Qt.TextElideMode.ElideRight, int(inner.width())))
+        p.drawText(r.adjusted(12, 10, -12, 0), int(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft),
+                   tr("OBIETTIVO"))
+        bold = QFont(base)
+        bold.setBold(True)
+        p.setFont(bold)
+        text = self.data or tr("(scrivilo in PROJECT.md, sezione Obiettivo)")
+        fm = QFontMetrics(bold)
+        area = r.adjusted(12, 14 + QFontMetrics(small).height(), -12, -8)
+        lines, cur = [], ""
+        for w in text.split():
+            t = (cur + " " + w).strip()
+            if not cur or fm.horizontalAdvance(t) <= area.width():
+                cur = t
+            else:
+                lines.append(cur)
+                cur = w
+        lines.append(cur)
+        maxl = max(1, int(area.height() // fm.lineSpacing()))
+        if len(lines) > maxl:
+            lines = lines[:maxl]
+            lines[-1] = lines[-1] + " …"
+        y = area.top()
+        for ln in lines:
+            el = fm.elidedText(ln, Qt.TextElideMode.ElideRight, int(area.width()))
+            p.drawText(QRectF(area.left(), y, area.width(), fm.lineSpacing()),
+                       int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), el)
+            y += fm.lineSpacing()
 
-    def _paint_decision(self, p, r, base):
-        n = self.node
-        inner = r.adjusted(16, 6, -10, -6)
-        small = _small(base, 2)
-        p.setFont(small)
-        label = {"in_force": tr("in vigore"), "superseded": tr("superata"), "removed": tr("tolta")}[n.status]
-        if n.status == "superseded" and n.until:
-            label = tr("superata il {d}").format(d=n.until)
-        p.setPen(_qc("okText") if n.status == "in_force" else _qc("secondary"))
-        head = f"{n.date}  ·  {label}" if n.date else label
-        p.drawText(inner, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, head)
-        if n.in_context:
+    def _paint_branch(self, p, r, base):
+        b: pj.TreeBranch = self.data
+        done, total = b.counts()
+        open_ = self.view.is_open(b.path)
+        if b.done:
+            p.setPen(QPen(_qc("ok") if self.hot else _qc("ok", 0.55), 1.0))
+            p.setBrush(_qc("okBg"))
+        else:
+            p.setPen(QPen(_qc("accent") if self.hot else _qc("border"), 1.6 if self.hot else 1.0))
+            p.setBrush(_qc("panel"))
+        p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 10, 10)
+        _chevron(p, QPointF(16, 18), open_, _qc("ok") if b.done else _qc("secondary"))
+        bold = QFont(base)
+        bold.setBold(True)
+        num = f"{done}/{total}"
+        if b.done:
+            self._text(p, QRectF(28, 6, r.width() - 60, 22), b.title, bold, _qc("okText"))
+            self._text(p, QRectF(28, 26, r.width() - 60, 20), tr("Ramo chiuso · {n}").format(n=num), base,
+                       _qc("okText"))
+            _check(p, QPointF(r.width() - 18, r.height() / 2), 9)
+            return
+        nw = self._count(p, r, num, base, 7, 22)
+        self._text(p, QRectF(28, 7, r.width() - 44 - nw, 22), b.title, bold, _qc("text"))
+        bar = QRectF(12, r.height() - 14, r.width() - 24, 4)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_qc("warnBg"))
+        p.drawRoundedRect(bar, 2, 2)
+        if total and done:
+            p.setBrush(_qc("ok"))
+            p.drawRoundedRect(QRectF(bar.left(), bar.top(), bar.width() * done / total, bar.height()), 2, 2)
+
+    def _paint_item(self, p, r, base):
+        it: pj.TreeItem = self.data
+        sel = self.view.selected == it.path
+        p.setBrush(_qc("okBg") if it.done else _qc("warnBg"))
+        if sel:
+            p.setPen(QPen(_qc("accent"), 2.0))
+        elif self.hot:
+            p.setPen(QPen(_qc("accent", 0.6), 1.2))
+        else:
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(_qc("accent"))
-            p.drawEllipse(QPointF(r.right() - 11, r.top() + 11), 3.5, 3.5)
+        p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 8, 8)
+        c = QPointF(18, r.height() / 2)
+        if it.done:
+            _check(p, c, 8)
+        else:
+            _dot(p, c, 8)
         f = QFont(base)
-        f.setPointSizeF(max(8.0, base.pointSizeF() - 0.5))
-        f.setStrikeOut(n.status != "in_force")
-        p.setFont(f)
-        p.setPen(_qc("text") if n.status == "in_force" else _qc("secondary"))
-        fm = QFontMetrics(f)
-        body = QRectF(inner.left(), inner.top() + QFontMetrics(small).height() + 1, inner.width(),
-                      inner.height() - QFontMetrics(small).height() - 1)
-        text = n.title
-        if fm.horizontalAdvance(text) > body.width():   # al massimo una riga: la decisione intera è nel suggerimento
-            text = fm.elidedText(text, Qt.TextElideMode.ElideRight, int(body.width()))
-        opt = QTextOption(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        opt.setWrapMode(QTextOption.WrapMode.NoWrap)
-        p.drawText(body, text, opt)
+        f.setBold(sel)
+        self._text(p, QRectF(34, 0, r.width() - 44, r.height()), it.text, f,
+                   _qc("okText") if it.done else _qc("warnText"))
 
-    def _paint_step(self, p, r, base):
-        n = self.node
-        p.setPen(QPen(_qc("secondary"), 1.4))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawEllipse(QPointF(r.left() + 16, r.center().y()), 5, 5)
-        f = QFont(base)
-        f.setPointSizeF(max(8.0, base.pointSizeF() - 0.5))
-        p.setFont(f)
-        p.setPen(_qc("text"))
-        inner = r.adjusted(30, 0, -12, 0)
-        p.drawText(inner, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                   QFontMetrics(f).elidedText(n.title, Qt.TextElideMode.ElideRight, int(inner.width())))
+    def _paint_sub(self, p, r, base):
+        it: pj.TreeItem = self.data
+        sel = self.view.selected == it.path
+        done, total = it.counts()
+        p.setBrush(_qc("okBg") if it.done else _qc("panel"))
+        border = _qc("ok", 0.55) if it.done else _qc("border")
+        if sel:
+            p.setPen(QPen(_qc("accent"), 2.0))
+        else:
+            p.setPen(QPen(_qc("accent", 0.6) if self.hot else border, 1.0))
+        p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 8, 8)
+        _chevron(p, QPointF(16, r.height() / 2), self.view.is_open(it.path),
+                 _qc("ok") if it.done else _qc("secondary"))
+        nw = self._count(p, r, f"{done}/{total}", base)
+        bold = QFont(base)
+        bold.setBold(True)
+        self._text(p, QRectF(30, 0, r.width() - 44 - nw, r.height()), it.text, bold,
+                   _qc("okText") if it.done else _qc("text"))
 
-    # interazione
+    def _paint_done(self, p, r, base):
+        pen = QPen(_qc("ok") if self.hot else _qc("ok", 0.6), 1.0)
+        pen.setStyle(Qt.PenStyle.DashLine)
+        p.setPen(pen)
+        p.setBrush(_qc("page"))
+        p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 8, 8)
+        _check(p, QPointF(18, r.height() / 2), 8)
+        n = self.data
+        label = tr("1 fatto") if n == 1 else tr("{n} fatti").format(n=n)
+        self._text(p, QRectF(34, 0, r.width() - 110, r.height()), label, base, _qc("okText"))
+        bold = QFont(base)
+        bold.setBold(True)
+        p.setFont(bold)
+        p.setPen(_qc("okText"))
+        p.drawText(QRectF(r.width() - 90, 0, 80, r.height()),
+                   int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), tr("Mostra"))
+
+    # -------------------------------------------------------------- mouse
     def hoverEnterEvent(self, ev):  # noqa: N802
-        self.view.highlight(self.node.rel)
-        super().hoverEnterEvent(ev)
+        self.hot = True
+        self.update()
 
     def hoverLeaveEvent(self, ev):  # noqa: N802
-        self.view.highlight(None)
-        super().hoverLeaveEvent(ev)
+        self.hot = False
+        self.update()
 
     def mousePressEvent(self, ev):  # noqa: N802
-        if ev.button() == Qt.MouseButton.LeftButton and self.node.open_rel:
-            self._press = ev.scenePos()
+        if ev.button() == Qt.MouseButton.LeftButton and self.kind != "goal":
             ev.accept()
         else:
             super().mousePressEvent(ev)
 
     def mouseReleaseEvent(self, ev):  # noqa: N802
-        start = getattr(self, "_press", None)
-        self._press = None
-        if (ev.button() == Qt.MouseButton.LeftButton and start is not None
-                and (ev.scenePos() - start).manhattanLength() < 6):
-            self.view.activated.emit(self.node.open_rel)
+        if ev.button() == Qt.MouseButton.LeftButton and self.rect().contains(ev.pos()):
+            self.view.box_clicked(self, ev.pos())
+            return
         super().mouseReleaseEvent(ev)
 
+    def mouseDoubleClickEvent(self, ev):  # noqa: N802
+        if self.kind == "sub" and ev.pos().x() >= 30:
+            self.view.toggle(self.data.path)
+            return
+        super().mouseDoubleClickEvent(ev)
 
-class _Edge(QGraphicsItem):
-    def __init__(self, a: _Node, b: _Node, kind: str):
+
+class _Lines(QGraphicsItem):
+    """I collegamenti, disegnati tutti insieme: tratti orizzontali e verticali ad angolo retto."""
+
+    def __init__(self):
         super().__init__()
-        self.a, self.b, self.kind = a, b, kind
-        self.dim = self.hot = False
+        self.segs: list[tuple[QPointF, QPointF, bool]] = []   # (da, a, verde)
+        self._rect = QRectF()
         self.setZValue(-1)
-        self.path = self._make_path()
 
-    def _make_path(self) -> QPainterPath:
-        a, b, k = self.a, self.b, self.kind
-        path = QPainterPath()
-        if k == "next":                  # giù lungo la linea del tempo
-            path.moveTo(a.bottom())
-            path.lineTo(b.top() - QPointF(0, 2))
-            return path
-        if k in ("decided", "step"):     # dalla sessione (o dallo stato) alla decisione (o al passo), a destra
-            s, e = a.right(), b.left()
-            dx = max(16.0, (e.x() - s.x()) * 0.5)
-            path.moveTo(s)
-            path.cubicTo(s + QPointF(dx, 0), e - QPointF(dx, 0), e)
-            return path
-        if k == "replaced":              # superata → nuova: arco sul lato destro della colonna
-            s, e = a.right(), b.right()
-            w = min(90.0, 22 + abs(e.y() - s.y()) * 0.18)
-            path.moveTo(s)
-            path.cubicTo(s + QPointF(w, 0), e + QPointF(w, 0), e + QPointF(2, 0))
-            return path
-        # link tra note: arco sul lato sinistro della linea del tempo
-        top, bottom = (a, b) if a.pos().y() <= b.pos().y() else (b, a)
-        s, e = top.left(), bottom.left()
-        w = min(70.0, 18 + abs(e.y() - s.y()) * 0.15)
-        path.moveTo(s)
-        path.cubicTo(s - QPointF(w, 0), e - QPointF(w, 0), e)
-        return path
+    def add(self, a: QPointF, b: QPointF, green: bool = False):
+        self.prepareGeometryChange()
+        self.segs.append((a, b, green))
+        self._rect = self._rect.united(QRectF(a, b).normalized().adjusted(-2, -2, 2, 2))
 
     def boundingRect(self) -> QRectF:  # noqa: N802
-        return self.path.boundingRect().adjusted(-10, -10, 10, 10)
+        return self._rect
 
     def paint(self, p: QPainter, _opt, _w=None):
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setOpacity(0.12 if self.dim else 1.0)
-        k = self.kind
-        if k == "next":
-            color, width = (_qc("accent") if self.hot else _qc("secondary", 0.7)), 2.0
-        elif k == "replaced":
-            color, width = (_qc("warn") if self.hot else _qc("warn", 0.75)), 1.6
-        elif k == "link":
-            color, width = (_qc("accent") if self.hot else _qc("accent", 0.45)), 1.3
-        else:
-            color, width = (_qc("accent") if self.hot else _qc("border")), 1.3
-        pen = QPen(color, width + (0.8 if self.hot else 0))
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        if k in ("link", "step") and not self.hot:
-            pen.setDashPattern([4, 4])
-        p.setPen(pen)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawPath(self.path)
-        if k in ("next", "replaced"):   # punta della freccia
-            end = self.path.pointAtPercent(1.0)
-            ang = math.radians(-self.path.angleAtPercent(1.0))
-            size = 7
-            pts = [end, QPointF(end.x() - size * math.cos(ang - 0.45), end.y() - size * math.sin(ang - 0.45)),
-                   QPointF(end.x() - size * math.cos(ang + 0.45), end.y() - size * math.sin(ang + 0.45))]
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QBrush(color))
-            p.drawPolygon(QPolygonF(pts))
+        for a, b, green in self.segs:
+            p.setPen(QPen(_qc("ok") if green else _qc("border"), 1.6))
+            p.drawLine(a, b)
 
 
-class GraphView(QGraphicsView):
-    """Il disegno; `activated(rel)` quando si fa clic su un nodo (rel = cosa aprire)."""
+class TreeView(QGraphicsView):
+    """Il disegno dell'albero. Rotella: scorre; Ctrl + rotella: zoom; trascinando lo sfondo ci si sposta."""
 
-    activated = Signal(str)
+    item_selected = Signal(str)        # percorso del punto scelto ("" = nessuno)
+    state_changed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setObjectName("vaultGraph")
         self.setScene(QGraphicsScene(self))
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)   # di lato: trascinando
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.nodes: dict[str, _Node] = {}
-        self.edges: list[_Edge] = []
-        self.graph = None
-        self._titles: dict[str, str] = {}
+        self.tree: pj.Tree | None = None
+        self.overrides: dict[str, bool] = {}   # percorso → aperto/chiuso scelto dall'utente
+        self.saved: dict[str, bool] = {}       # impronta del percorso → aperto/chiuso, dalle impostazioni
+        self.show_done: set[str] = set()       # contenitori di cui mostrare i fatti con «Solo aperti»
+        self.only_open = True
+        self.selected = ""
+        self.boxes: dict[str, _Box] = {}       # percorso → rettangolo (rami e punti visibili)
+        self.rows: list[Row] = []
         self._zoom = 1.0
 
-    def tooltip(self, n) -> str:
-        if n.kind == "start":
-            return tr("Inizio del progetto: le decisioni scritte prima della prima sessione partono da qui")
-        if n.kind == "state":
-            return tr("Stato attuale (PROJECT.md): va all'IA all'inizio di ogni chat nuova") + (
-                "\n" + n.summary if n.summary else "")
-        if n.kind == "step":
-            return tr("Prossimo passo") + "\n" + n.title
-        if n.kind == "decision":
-            label = {"in_force": tr("In vigore: va all'IA a ogni chat nuova"),
-                     "superseded": tr("Superata"), "removed": tr("Tolta dal progetto")}[n.status]
-            out = [n.title, label]
-            where = self._titles.get(n.origin)
-            if where:
-                out.append(tr("Presa in «{note}»").format(note=where))
-            if n.replaced_by and self.graph is not None:
-                new = self.graph.node(n.replaced_by)
-                if new is not None:
-                    out.append(tr("Sostituita da: {d}").format(d=new.title))
-            return "\n".join(out)
-        tip = f"{n.date} · {n.title}" if n.date else n.title
-        if n.summary:
-            tip += "\n" + n.summary
-        if n.files:
-            tip += "\n" + tr("File citati: {f}").format(f=", ".join(n.files))
-        if n.in_context:
-            tip += "\n" + tr("Va all'IA all'inizio di ogni chat nuova")
-        return tip
+    # -------------------------------------------------------------- stato
+    def is_open(self, path: str) -> bool:
+        if path in self.overrides:
+            return self.overrides[path]
+        h = state_key(path)
+        if h in self.saved:
+            return self.saved[h]
+        node = self._node(path)
+        return node is not None and not node.done   # di partenza: aperto se c'è ancora qualcosa da fare
 
-    # ---------------------------------------------------------------- dati e disposizione
-    def set_graph(self, graph, current: str | None = None):
-        self.graph = graph
-        self._titles = {n.rel: n.title for n in graph.nodes if n.kind == "note"}
-        self._titles["start"] = tr("Inizio del progetto")
+    def _node(self, path: str):
+        if self.tree is None or not path:
+            return None
+        for b in self.tree.branches:
+            if b.path == path:
+                return b
+        _b, chain = self.tree.find(path)
+        return chain[-1] if chain else None
+
+    def toggle(self, path: str):
+        self.overrides[path] = not self.is_open(path)
+        self.rebuild()
+        self.state_changed.emit()
+
+    def set_all(self, open_: bool):
+        if self.tree is None:
+            return
+
+        def walk(items):
+            for it in items:
+                if it.children:
+                    self.overrides[it.path] = open_
+                    walk(it.children)
+        for b in self.tree.branches:
+            self.overrides[b.path] = open_
+            walk(b.items)
+        if not open_:
+            self.show_done.clear()
+        self.rebuild()
+        self.state_changed.emit()
+
+    def set_only_open(self, on: bool):
+        self.only_open = on
+        self.show_done.clear()
+        self.rebuild()
+        self.state_changed.emit()
+
+    def state(self) -> dict:
+        """Da salvare nelle impostazioni: solo impronte, mai i nomi dei rami e dei punti."""
+        merged = dict(self.saved)
+        merged.update({state_key(k): v for k, v in self.overrides.items()})
+        return {"open": sorted(k for k, v in merged.items() if v),
+                "closed": sorted(k for k, v in merged.items() if not v),
+                "only_open": self.only_open}
+
+    def set_state(self, st: dict | None):
+        st = st if isinstance(st, dict) else {}
+        self.overrides = {}
+        self.saved = {k: True for k in st.get("open", []) if isinstance(k, str)}
+        self.saved.update({k: False for k in st.get("closed", []) if isinstance(k, str)})
+        self.only_open = bool(st.get("only_open", True))
+
+    # -------------------------------------------------------------- righe e disegno
+    def _rows(self, items, depth: int, container: str, parent: int | None, out: list[Row]):
+        hide = self.only_open and container not in self.show_done
+        hidden = 0
+        for it in items:
+            if hide and it.done:
+                hidden += 1
+                continue
+            if it.children:
+                out.append(Row("sub", depth, it, parent=parent))
+                if self.is_open(it.path):
+                    self._rows(it.children, depth + 1, it.path, len(out) - 1, out)
+            else:
+                out.append(Row("item", depth, it, parent=parent))
+        if hidden:
+            out.append(Row("done", depth, None, container=container, count=hidden, parent=parent))
+
+    def set_tree(self, tree: pj.Tree):
+        self.tree = tree
+        if self.selected and self._node(self.selected) is None:
+            self.selected = ""
+        self.rebuild()
+
+    def rebuild(self):
         sc = self.scene()
         sc.clear()
-        self.nodes, self.edges = {}, []
-        by_origin: dict[str, list] = {}
-        for n in graph.nodes:
-            if n.kind == "decision":
-                by_origin.setdefault(n.origin, []).append(n)
-        steps = [n for n in graph.nodes if n.kind == "step"]
-        timeline = [n for n in graph.nodes if n.kind in ("start", "note", "state")]
-        dec_cx = DEC_X + DEC_W / 2
+        self.boxes = {}
+        self.rows = []
+        tree = self.tree
+        if tree is None:
+            return
+        lines = _Lines()
         y = 0.0
-        for t in timeline:
-            h = {"start": START_H, "state": STATE_H}.get(t.kind, NOTE_H)
-            side = by_origin.get(t.rel, []) if t.kind != "state" else []
-            # in vigore prima, poi le superate
-            side.sort(key=lambda d: (d.status != "in_force", d.date))
-            if t.kind == "state":
-                side = steps
-            side_h = [STEP_H if s.kind == "step" else DEC_H for s in side]
-            block = sum(side_h) + GAP * max(0, len(side) - 1)
-            row_h = max(h, block)
-            item = _Node(self, t, TIME_W, h)
-            item.setPos(0, y + h / 2)
-            self.nodes[t.rel] = item
-            sy = y
-            for s, sh in zip(side, side_h):
-                it = _Node(self, s, DEC_W, sh)
-                it.setPos(dec_cx, sy + sh / 2)
-                self.nodes[s.rel] = it
-                sy += sh + GAP
-            y += row_h + ROW_GAP
-        for e in graph.edges:
-            a, b = self.nodes.get(e.src), self.nodes.get(e.dst)
-            if a is None or b is None:
-                continue
-            edge = _Edge(a, b, e.kind)
-            self.edges.append(edge)
-            sc.addItem(edge)
-        for item in self.nodes.values():
-            sc.addItem(item)
-        self.set_current(current)
-        sc.setSceneRect(sc.itemsBoundingRect().adjusted(-30, -24, 30, 24))
+        centers: list[tuple[float, bool]] = []
+        for b in tree.branches:
+            rows: list[Row] = []
+            if self.is_open(b.path):
+                self._rows(b.items, 0, b.path, None, rows)
+            n = len(rows)
+            span = n * ROW_STEP - (ROW_STEP - ROW_H) if n else 0
+            h = max(span, BR_H)
+            rows_top = y + (h - span) / 2
+            br_top = y + (h - BR_H) / 2
+            box = _Box(self, "branch", BR_W, BR_H, b)
+            box.setPos(BR_X, br_top)
+            sc.addItem(box)
+            self.boxes[b.path] = box
+            bc = br_top + BR_H / 2
+            centers.append((bc, b.done))
+            base = len(self.rows)
+            for k, r in enumerate(rows):
+                r.y = rows_top + k * ROW_STEP
+                if r.parent is not None:
+                    r.parent += base
+                x = IT_X + r.depth * INDENT
+                w = IT_W - r.depth * INDENT
+                if r.kind == "done":
+                    rb = _Box(self, "done", w, ROW_H, r.count, r.depth)
+                    rb.container = r.container
+                else:
+                    rb = _Box(self, r.kind, w, ROW_H, r.item, r.depth)
+                    self.boxes[r.item.path] = rb
+                rb.setPos(x, r.y)
+                sc.addItem(rb)
+                self.rows.append(r)
+            # collegamenti del ramo: ai punti di primo livello, poi dai sotto-rami ai loro figli
+            first = [r for r in rows if r.depth == 0]
+            if first:
+                tx = IT_X - COL_GAP / 2
+                lines.add(QPointF(BR_X + BR_W, bc), QPointF(tx, bc), b.done)
+                ys = [r.y + ROW_H / 2 for r in first] + [bc]
+                lines.add(QPointF(tx, min(ys)), QPointF(tx, max(ys)))
+                for r in first:
+                    green = r.kind == "done" or (r.item is not None and r.item.done)
+                    lines.add(QPointF(tx, r.y + ROW_H / 2), QPointF(IT_X, r.y + ROW_H / 2), green)
+            for idx in range(base, len(self.rows)):
+                r = self.rows[idx]
+                if r.parent is None:
+                    continue
+                par = self.rows[r.parent]
+                lx = IT_X + par.depth * INDENT + 13
+                cy = r.y + ROW_H / 2
+                lines.add(QPointF(lx, par.y + ROW_H), QPointF(lx, cy))
+                green = r.kind == "done" or (r.item is not None and r.item.done)
+                lines.add(QPointF(lx, cy), QPointF(IT_X + r.depth * INDENT, cy), green)
+            y += h + BRANCH_GAP
+        # obiettivo e tronco
+        if centers:
+            top_c, bot_c = centers[0][0], centers[-1][0]
+            gy = (top_c + bot_c) / 2 - GOAL_H / 2
+        else:
+            gy = 0
+        goal = _Box(self, "goal", GOAL_W, GOAL_H, tree.goal)
+        goal.setPos(0, gy)
+        sc.addItem(goal)
+        if centers:
+            tx = BR_X - COL_GAP / 2
+            gc = gy + GOAL_H / 2
+            lines.add(QPointF(GOAL_W, gc), QPointF(tx, gc))
+            lines.add(QPointF(tx, min(top_c, gc)), QPointF(tx, max(bot_c, gc)))
+            for c, done in centers:
+                lines.add(QPointF(tx, c), QPointF(BR_X, c), done)
+        sc.addItem(lines)
+        sc.setSceneRect(sc.itemsBoundingRect().adjusted(-24, -24, 24, 24))
 
-    def set_current(self, rel: str | None):
-        for r, item in self.nodes.items():
-            item.current = r == rel and item.node.kind in ("note", "state")
-            item.update()
+    # -------------------------------------------------------------- clic
+    def box_clicked(self, box: _Box, pos: QPointF):
+        if box.kind == "branch":
+            self.toggle(box.data.path)
+        elif box.kind == "done":
+            self.show_done.add(box.container)
+            self.rebuild()
+        elif box.kind == "sub" and pos.x() < 30:     # la freccetta: apre o chiude
+            self.toggle(box.data.path)
+        elif box.kind in ("item", "sub"):
+            self.select(box.data.path)
 
-    def fit(self):
-        """Tutto in vista se ci sta senza rimpicciolire troppo; altrimenti a larghezza piena, sulla fine del
-        percorso (le sessioni recenti, lo stato attuale e i prossimi passi)."""
-        sc = self.scene().sceneRect()
-        if sc.isEmpty():
-            return
-        bar = 0 if self.verticalScrollBar().isVisible() else self.verticalScrollBar().sizeHint().width()
-        vw = max(1, self.viewport().width() - bar - 2)
-        vh = max(1, self.viewport().height())
-        scale = min(1.0, vw / sc.width(), vh / sc.height())
-        self.resetTransform()
-        if scale >= 0.8:
-            self.scale(scale, scale)
-            self._zoom = scale
-            self.centerOn(sc.center())
-            return
-        scale = min(1.0, vw / sc.width())
-        self.scale(scale, scale)
-        self._zoom = scale
-        self.centerOn(QPointF(sc.center().x(), sc.bottom() - vh / scale / 2))
+    def select(self, path: str):
+        self.selected = path
+        for b in self.boxes.values():
+            b.update()
+        self.item_selected.emit(path)
 
-    # ---------------------------------------------------------------- interazione
-    def highlight(self, rel: str | None):
-        near = (self.graph.neighbours(rel) | {rel}) if (rel and self.graph) else set()
-        for r, item in self.nodes.items():
-            item.hot = r == rel
-            item.dim = bool(rel) and r not in near
-            item.update()
-        for e in self.edges:
-            on = bool(rel) and rel in (e.a.node.rel, e.b.node.rel)
-            e.hot = on
-            e.dim = bool(rel) and not on
-            e.update()
-
+    # -------------------------------------------------------------- zoom
     def zoom_by(self, factor: float):
-        new = max(0.3, min(2.5, self._zoom * factor))
-        factor = new / self._zoom
-        if abs(factor - 1) > 1e-3:
-            self._zoom = new
-            self.scale(factor, factor)
+        new = max(0.35, min(2.5, self._zoom * factor))
+        f = new / self._zoom
+        self._zoom = new
+        self.scale(f, f)
 
     def wheelEvent(self, ev):  # noqa: N802
-        """Rotella: scorre come una pagina; con Ctrl ingrandisce e rimpicciolisce."""
-        delta = ev.angleDelta().y()
-        if delta and ev.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            self.zoom_by(1.15 if delta > 0 else 1 / 1.15)
+        if ev.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.zoom_by(1.15 if ev.angleDelta().y() > 0 else 1 / 1.15)
             ev.accept()
-        else:
-            super().wheelEvent(ev)
+            return
+        super().wheelEvent(ev)
 
     def drawBackground(self, p: QPainter, rect: QRectF):  # noqa: N802
         p.fillRect(rect, _qc("page"))
-        step = 28   # puntini leggeri: si capisce che si può trascinare
-        p.setPen(QPen(_qc("hairline"), 1.6))
-        x0 = math.floor(rect.left() / step) * step
-        y = math.floor(rect.top() / step) * step
-        while y < rect.bottom():
-            x = x0
-            while x < rect.right():
-                p.drawPoint(QPointF(x, y))
-                x += step
-            y += step
+
+
+def _status_html(done: bool) -> str:
+    if done:
+        return (f'<span style="background:{C["okBg"]}; color:{C["okText"]}; font-weight:600">'
+                f'&nbsp;✓ {html.escape(tr("Fatto"))}&nbsp;</span>')
+    return (f'<span style="background:{C["warnBg"]}; color:{C["warnText"]}; font-weight:600">'
+            f'&nbsp;● {html.escape(tr("Aperto"))}&nbsp;</span>')
+
+
+def _section_label(text: str) -> QLabel:
+    lab = QLabel(text.upper())
+    lab.setObjectName("secondary")
+    f = lab.font()
+    f.setBold(True)
+    f.setPointSizeF(max(7.5, f.pointSizeF() - 1.5))
+    lab.setFont(f)
+    return lab
+
+
+def _wrap(text: str = "", secondary: bool = False) -> QLabel:
+    lab = QLabel(text)
+    lab.setWordWrap(True)
+    lab.setTextFormat(Qt.TextFormat.PlainText)
+    lab.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    if secondary:
+        lab.setObjectName("secondary")
+    return lab
 
 
 class GraphPage(QWidget):
-    """Legenda, pulsante «Adatta», il disegno e un riepilogo (o l'invito a salvare, se non ci sono sessioni)."""
+    """Barra (conteggi, Tutti / Solo aperti, Apri tutto, Chiudi tutto), l'albero con la scheda semplice a destra,
+    e la vista dettagliata di un punto."""
 
-    activated = Signal(str)
+    activated = Signal(str)             # apri questa nota (percorso nel vault)
+    done_requested = Signal(str, bool)  # percorso del punto, fatto sì/no
+    resume_requested = Signal(str)      # riprendi con l'IA da questo punto (percorso)
+    state_changed = Signal(dict)        # aperto/chiuso e filtro, da ricordare per il progetto
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.mentions = lambda _text: []   # il pannello la imposta: note che citano un punto
+        self.stack = QStackedWidget()
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 12, 0, 0)
-        v.setSpacing(8)
+        v.addWidget(self.stack)
+
+        # --- pagina 0: albero e scheda
+        page = QWidget()
+        pv = QVBoxLayout(page)
+        pv.setContentsMargins(0, 0, 0, 0)
+        pv.setSpacing(8)
         bar = QHBoxLayout()
-        bar.setSpacing(16)
+        bar.setSpacing(8)
         self.legend = QLabel()
-        self.legend.setObjectName("secondary")
         self.legend.setTextFormat(Qt.TextFormat.RichText)
-        self.legend.setWordWrap(True)
         bar.addWidget(self.legend, 1)
-        self.btn_fit = QPushButton(tr("Adatta"))
-        self.btn_fit.setToolTip(tr("Mostra tutto il grafo (Ctrl + rotella: ingrandisci; trascina lo sfondo per spostarti)"))
-        bar.addWidget(self.btn_fit, 0, Qt.AlignmentFlag.AlignTop)
-        v.addLayout(bar)
+        self.btn_all = QToolButton()
+        self.btn_all.setText(tr("Tutti"))
+        self.btn_all.setToolTip(tr("Mostra anche i punti fatti"))
+        self.btn_open = QToolButton()
+        self.btn_open.setText(tr("Solo aperti"))
+        self.btn_open.setToolTip(tr("I punti fatti di ogni ramo si raccolgono in una riga: un clic li mostra"))
+        for b in (self.btn_all, self.btn_open):
+            b.setCheckable(True)
+            bar.addWidget(b)
+        self.btn_all.clicked.connect(lambda: self.view.set_only_open(False))
+        self.btn_open.clicked.connect(lambda: self.view.set_only_open(True))
+        self.btn_expand = QPushButton(tr("Apri tutto"))
+        self.btn_collapse = QPushButton(tr("Chiudi tutto"))
+        bar.addWidget(self.btn_expand)
+        bar.addWidget(self.btn_collapse)
+        pv.addLayout(bar)
+        row = QHBoxLayout()
+        row.setSpacing(10)
         self.frame = QFrame()
         self.frame.setObjectName("vaultGraphFrame")
         fv = QVBoxLayout(self.frame)
         fv.setContentsMargins(1, 1, 1, 1)
-        self.view = GraphView()
+        self.view = TreeView()
         fv.addWidget(self.view)
-        v.addWidget(self.frame, 1)
+        row.addWidget(self.frame, 1)
+        self.card = self._make_card()
+        row.addWidget(self.card)
+        pv.addLayout(row, 1)
         self.summary = QLabel()
         self.summary.setObjectName("secondary")
         self.summary.setWordWrap(True)
-        v.addWidget(self.summary)
-        self.view.activated.connect(self.activated)
-        self.btn_fit.clicked.connect(self.view.fit)
-        self._fitted = False
+        pv.addWidget(self.summary)
+        self.stack.addWidget(page)
 
-    def set_graph(self, graph, current: str | None = None):
-        self.view.set_graph(graph, current)
-        nodes = graph.nodes
-        n_notes = sum(1 for n in nodes if n.kind == "note")
-        dec = [n for n in nodes if n.kind == "decision"]
-        n_force = sum(1 for d in dec if d.status == "in_force")
-        n_steps = sum(1 for n in nodes if n.kind == "step")
-        ok, warn, accent, sec = C["ok"], C["warn"], C["accent"], C["secondary"]
-        to_ai = tr("va all'IA nella prossima chat")   # fuori dalla f-string (Python 3.10)
-        self.legend.setText(
-            f'<span style="color:{ok}">▌</span>{tr("in vigore")} &nbsp; '
-            f'<span style="color:{sec}"><s>{tr("superata")}</s></span> '
-            f'<span style="color:{warn}">⤷</span> {tr("sostituita da")} &nbsp; '
-            f'<span style="color:{sec}">○</span> {tr("prossimo passo")} &nbsp; '
-            f'<span style="color:{accent}">●</span> {to_ai}')
-        if not n_notes and not dec:
-            self.summary.setText(tr("Ancora nessuna sessione: salva il progetto (Salva progetto) e qui compariranno "
-                                    "le decisioni, quando e perché sono cambiate."))
+        # --- pagina 1: vista dettagliata
+        self.detail = self._make_detail()
+        self.stack.addWidget(self.detail)
+
+        self.view.item_selected.connect(self._show_card)
+        self.view.state_changed.connect(self._view_changed)
+        self.btn_expand.clicked.connect(lambda: self.view.set_all(True))
+        self.btn_collapse.clicked.connect(lambda: self.view.set_all(False))
+
+    def _view_changed(self):
+        self._refresh_bar()
+        self.state_changed.emit(self.view.state())
+
+    # -------------------------------------------------------------- scheda semplice
+    def _make_card(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("vaultGraphCard")
+        card.setFixedWidth(290)
+        v = QVBoxLayout(card)
+        v.setContentsMargins(16, 12, 16, 14)
+        v.setSpacing(10)
+        top = QHBoxLayout()
+        self.card_crumb = _wrap(secondary=True)
+        top.addWidget(self.card_crumb, 1)
+        close = QToolButton()
+        close.setText("✕")
+        close.setAccessibleName(tr("Chiudi la scheda"))
+        close.setToolTip(tr("Chiudi la scheda"))
+        close.clicked.connect(lambda: self.view.select(""))
+        top.addWidget(close, 0, Qt.AlignmentFlag.AlignTop)
+        v.addLayout(top)
+        self.card_title = _wrap()
+        f = self.card_title.font()
+        f.setBold(True)
+        f.setPointSizeF(f.pointSizeF() + 3)
+        self.card_title.setFont(f)
+        v.addWidget(self.card_title)
+        self.card_status = QLabel()
+        self.card_status.setTextFormat(Qt.TextFormat.RichText)
+        v.addWidget(self.card_status)
+        self.card_children = _wrap(secondary=True)
+        v.addWidget(self.card_children)
+        self.card_note_box = QFrame()
+        self.card_note_box.setObjectName("vaultGraphNote")
+        nb = QVBoxLayout(self.card_note_box)
+        nb.setContentsMargins(0, 6, 0, 0)
+        nb.setSpacing(4)
+        nb.addWidget(_section_label(tr("Ultima nota che lo cita")))
+        self.card_note_title = _wrap()
+        f2 = self.card_note_title.font()
+        f2.setBold(True)
+        self.card_note_title.setFont(f2)
+        nb.addWidget(self.card_note_title)
+        self.card_note_text = _wrap(secondary=True)
+        nb.addWidget(self.card_note_text)
+        v.addWidget(self.card_note_box)
+        v.addStretch(1)
+        self.card_detail = QPushButton(tr("Vista dettagliata"))
+        self.card_detail.setObjectName("primary")
+        self.card_detail.clicked.connect(self._open_detail)
+        self.card_done = QPushButton()
+        self.card_done.clicked.connect(lambda: self._toggle_done(self.view.selected))
+        self.card_resume = QPushButton(tr("Riprendi con l'IA da qui"))
+        self.card_resume.setToolTip(tr("Chat nuova con il contesto del progetto e questo punto come partenza"))
+        self.card_resume.clicked.connect(lambda: self.resume_requested.emit(self.view.selected))
+        for b in (self.card_detail, self.card_done, self.card_resume):
+            v.addWidget(b)
+        card.hide()
+        return card
+
+    def _item(self, path: str):
+        if self.view.tree is None or not path:
+            return None, []
+        return self.view.tree.find(path)
+
+    def _show_card(self, path: str):
+        branch, chain = self._item(path)
+        if not chain:
+            self.card.hide()
+            return
+        it = chain[-1]
+        self.card_crumb.setText(" › ".join([branch.title] + [c.text for c in chain[:-1]]))
+        self.card_title.setText(it.text)
+        self.card_status.setText(_status_html(it.done))
+        if it.children:
+            d, t = it.counts()
+            self.card_children.setText(tr("Sotto-ramo: {d} fatti su {t}").format(d=d, t=t))
+        self.card_children.setVisible(bool(it.children))
+        notes = self.mentions(it.text)
+        if notes:
+            n = notes[0]
+            self.card_note_title.setText(f"{n.date} · {n.title}" if n.date else n.title)
+            self.card_note_text.setText(n.summary)
+            self.card_note_text.setVisible(bool(n.summary))
         else:
-            self.summary.setText(tr("{n} sessioni · {f} decisioni in vigore · {s} superate · {p} prossimi passi · "
-                                    "un clic apre la nota da cui viene").format(
-                n=n_notes, f=n_force, s=len(dec) - n_force, p=n_steps))
-        self._fitted = False
-        if self.isVisible():
-            self.view.fit()
-            self._fitted = True
+            self.card_note_title.setText(tr("Nessuna nota lo cita ancora"))
+            self.card_note_text.hide()
+        self.card_done.setText(tr("Segna come aperto") if it.checked else tr("Segna come fatto"))
+        # un sotto-ramo fatto perché lo sono tutti i figli non ha una casella sua da togliere
+        self.card_done.setVisible(it.checked or not it.done)
+        self.card.show()
 
-    def showEvent(self, ev):  # noqa: N802
-        super().showEvent(ev)
-        if not self._fitted:
-            self.view.fit()
-            self._fitted = True
+    def _toggle_done(self, path: str):
+        _branch, chain = self._item(path)
+        if chain:
+            self.done_requested.emit(path, not chain[-1].checked)
+
+    # -------------------------------------------------------------- vista dettagliata
+    def _make_detail(self) -> QWidget:
+        outer = QScrollArea()
+        outer.setWidgetResizable(True)
+        outer.setFrameShape(QFrame.Shape.NoFrame)
+        w = QWidget()
+        outer.setWidget(w)
+        v = QVBoxLayout(w)
+        v.setContentsMargins(8, 4, 8, 8)
+        v.setSpacing(14)
+        top = QHBoxLayout()
+        self.det_back = QPushButton(tr("← Grafo"))
+        self.det_back.clicked.connect(lambda: self.stack.setCurrentIndex(0))
+        top.addWidget(self.det_back)
+        self.det_crumb = _wrap(secondary=True)
+        top.addWidget(self.det_crumb, 1)
+        v.addLayout(top)
+        head = QHBoxLayout()
+        tv = QVBoxLayout()
+        self.det_title = _wrap()
+        f = self.det_title.font()
+        f.setBold(True)
+        f.setPointSizeF(f.pointSizeF() + 6)
+        self.det_title.setFont(f)
+        tv.addWidget(self.det_title)
+        self.det_status = QLabel()
+        self.det_status.setTextFormat(Qt.TextFormat.RichText)
+        tv.addWidget(self.det_status)
+        head.addLayout(tv, 1)
+        self.det_done = QPushButton()
+        self.det_done.clicked.connect(lambda: self._toggle_done(self._detail_path))
+        head.addWidget(self.det_done, 0, Qt.AlignmentFlag.AlignTop)
+        self.det_resume = QPushButton(tr("Riprendi con l'IA da qui"))
+        self.det_resume.setObjectName("primary")
+        self.det_resume.clicked.connect(lambda: self.resume_requested.emit(self._detail_path))
+        head.addWidget(self.det_resume, 0, Qt.AlignmentFlag.AlignTop)
+        v.addLayout(head)
+        self.det_children_label = _section_label(tr("Punti del sotto-ramo"))
+        v.addWidget(self.det_children_label)
+        self.det_children = QLabel()
+        self.det_children.setWordWrap(True)
+        self.det_children.setTextFormat(Qt.TextFormat.RichText)
+        v.addWidget(self.det_children)
+        v.addWidget(_section_label(tr("Note delle sessioni che lo citano")))
+        self.det_notes = QVBoxLayout()
+        self.det_notes.setSpacing(4)
+        v.addLayout(self.det_notes)
+        v.addWidget(_section_label(tr("In PROJECT.md")))
+        self.det_line = _wrap()
+        self.det_line.setFont(mono_font())
+        v.addWidget(self.det_line)
+        v.addStretch(1)
+        self._detail_path = ""
+        return outer
+
+    def _open_detail(self):
+        self._detail_path = self.view.selected
+        self._fill_detail()
+        self.stack.setCurrentIndex(1)
+
+    def _fill_detail(self):
+        branch, chain = self._item(self._detail_path)
+        if not chain:
+            self.stack.setCurrentIndex(0)
+            return
+        it = chain[-1]
+        self.det_crumb.setText(" › ".join([branch.title] + [c.text for c in chain]))
+        self.det_title.setText(it.text)
+        self.det_status.setText(_status_html(it.done) + "&nbsp; " +
+                                html.escape(tr("Ramo {name}").format(name=branch.title)))
+        self.det_done.setText(tr("Segna come aperto") if it.checked else tr("Segna come fatto"))
+        self.det_done.setVisible(it.checked or not it.done)
+        rows = []
+        for c in it.children:
+            mark = (f'<span style="color:{C["ok"]}">✓</span>' if c.done
+                    else f'<span style="color:{YELLOW_EDGE}">●</span>')
+            rows.append(f"{mark} {html.escape(c.text)}")
+        self.det_children.setText("<br>".join(rows))
+        self.det_children_label.setVisible(bool(it.children))
+        self.det_children.setVisible(bool(it.children))
+        while self.det_notes.count():
+            w = self.det_notes.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        notes = self.mentions(it.text)
+        for n in notes:
+            b = QPushButton(f"{n.date} · {n.title}" if n.date else n.title)
+            b.setToolTip(n.summary or n.title)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _=False, rel=n.rel: self.activated.emit(rel))
+            self.det_notes.addWidget(b, 0, Qt.AlignmentFlag.AlignLeft)
+        if not notes:
+            self.det_notes.addWidget(_wrap(tr("Nessuna nota lo cita ancora: le note nascono con «Salva progetto»."),
+                                           secondary=True))
+        box = "[x] " if it.checked else ("[ ] " if it.has_box else "")
+        self.det_line.setText(tr("riga {n}: - {text}").format(n=it.line + 1, text=box + it.text))
+
+    # -------------------------------------------------------------- dati
+    def _refresh_bar(self):
+        tree = self.view.tree
+        done, total = tree.counts() if tree else (0, 0)
+        self.legend.setText(f'<span style="color:{C["ok"]}">✓</span> {html.escape(tr("Fatti"))} <b>{done}</b>'
+                            f' &nbsp;&nbsp; <span style="color:{YELLOW_EDGE}">●</span> '
+                            f'{html.escape(tr("Aperti"))} <b>{total - done}</b>')
+        self.btn_open.setChecked(self.view.only_open)
+        self.btn_all.setChecked(not self.view.only_open)
+
+    def set_tree(self, tree: pj.Tree, state: dict | None = None):
+        """Albero nuovo (progetto aperto o PROJECT.md cambiato). `state`: aperto/chiuso ricordato per il progetto."""
+        if state is not None:
+            self.view.set_state(state)
+        self.view.set_tree(tree)
+        self._refresh_bar()
+        if not tree.branches:
+            self.summary.setText(tr("Ancora niente da mostrare: i rami sono «Prossimi passi» e le sezioni con caselle "
+                                    "«- [ ] cosa da fare». Le aggiunge l'IA quando salvi il progetto, o tu in "
+                                    "Modifica."))
+        else:
+            self.summary.setText(tr("Clic su un ramo per aprirlo o chiuderlo · clic su un punto per la sua scheda · "
+                                    "Ctrl + rotella per lo zoom"))
+        if self.view.selected:
+            self._show_card(self.view.selected)
+        else:
+            self.card.hide()
+        if self.stack.currentIndex() == 1:
+            self._fill_detail()
+
+    def reset(self):
+        """Progetto diverso: si torna all'albero, senza punto scelto."""
+        self.view.selected = ""
+        self.view.show_done.clear()
+        self.view.overrides = {}
+        self.view.saved = {}
+        self.card.hide()
+        self.stack.setCurrentIndex(0)
 
     def refresh_theme(self):
-        if self.view.graph is not None:
-            self.set_graph(self.view.graph, next((r for r, i in self.view.nodes.items() if i.current), None))
+        self.view.rebuild()
+        self._refresh_bar()
